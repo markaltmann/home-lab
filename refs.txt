@@ -1,7 +1,7 @@
 # References for build (tags and immutable commit hashes).
 caddy=v2.11.9
 caddy-commit=0d98caea58f794f88e709b1bef2880996a471bca
-caddy-crowdsec-bouncer=v0.15.0
-caddy-crowdsec-bouncer-commit=4a6ce1d3094dbfd270fecf2a91aaab81663d0cb4
+caddy-crowdsec-bouncer=v0.15.1
+caddy-crowdsec-bouncer-commit=1b9a1b42e59c64bfc226a60f4ce9309f1e69d34b
 caddy-dns-inwx=v0.4.1
 caddy-dns-inwx-commit=0f77239a2ff4144dcbae5339535cfe4f539c3143
