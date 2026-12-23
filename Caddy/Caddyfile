@@ -19,6 +19,22 @@
 	}
 }
 
+# Per-site DNS-01 policy (takes propagation delay as an argument).
+# INWX authoritative nameservers propagate new TXT records at different times
+# (observed up to ~5s), so wait briefly before propagation checks. Distinct
+# per-site policies also give each hostname its own INWX client session,
+# avoiding concurrent session/logout races (Caddy merges identical policies).
+(inwx_tls) {
+	tls {
+		dns inwx {
+			username "{$INWX_USERNAME}"
+			password "{$INWX_PASSWORD}"
+		}
+		propagation_delay {args[0]}
+		propagation_timeout 2m
+	}
+}
+
 # Defensive HTTP security headers
 (security_headers) {
 	header {

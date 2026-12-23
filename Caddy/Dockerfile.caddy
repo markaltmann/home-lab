@@ -3,14 +3,17 @@ ARG VERSION=2.11.9
 
 FROM caddy:${VERSION}-builder AS builder
 
-ARG CADDY_DNS_INWX_COMMIT
-ARG CADDY_CROWDSEC_BOUNCER_COMMIT
+ARG CADDY_DNS_INWX_COMMIT=0f77239a2ff4144dcbae5339535cfe4f539c3143
+ARG CADDY_CROWDSEC_BOUNCER_COMMIT=e9d2bdeb4832a356f431db0f8cd5fdae94ec544b
 
 RUN xcaddy build \
     --with github.com/caddy-dns/inwx@${CADDY_DNS_INWX_COMMIT} \
-    --with github.com/hslatman/caddy-crowdsec-bouncer/crowdsec@${CADDY_CROWDSEC_BOUNCER_COMMIT}
+    --with github.com/hslatman/caddy-crowdsec-bouncer/http@${CADDY_CROWDSEC_BOUNCER_COMMIT}
 
 FROM cgr.dev/chainguard/wolfi-base
+
+ENV XDG_CONFIG_HOME=/config \
+    XDG_DATA_HOME=/data
 
 ARG CADDY_VERSION
 ARG CADDY_COMMIT

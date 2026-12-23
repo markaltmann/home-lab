@@ -126,6 +126,8 @@ systemctl enable --now caddy.service
 ufw allow in on caddynet0 from 172.19.0.0/16 to any port 8080 proto tcp
 ```
 
+  - Security note: with `listen_uri: 0.0.0.0:8080` CrowdSec listens on a dual-stack wildcard (`*:8080`). Make sure the firewall default-denies inbound 8080 on **both** IPv4 and IPv6, allowing only loopback and the `caddynet` source subnet (UFW must have IPv6 enabled, or add equivalent `iptables`/`ip6tables` rules). Verify from an external host that port 8080 is unreachable.
+
   - Register the bouncer on the host and put the key in `/etc/caddy/.env`:
 
 ```sh
