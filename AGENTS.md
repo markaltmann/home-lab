@@ -62,7 +62,7 @@ In `.github/workflows/trigger-image-build.yml`:
 
 - `Caddy/quadlets/Containerfile` is the single source of truth for quadlet `Image=` lines; Dependabot's Docker ecosystem watches it (`directory: /Caddy/quadlets`) but ignores the custom Caddy image (CI owns its digest pin).
 - Never hand-edit `Image=` in a `*.container` file: edit the `Containerfile` and run `python3 scripts/quadlet-images.py`.
-- On the server, `deploy/homelab-update.sh` (timer: every 30 min) deploys whatever is on `main`: pulls the pinned images, copies managed files, restarts only changed services, health-checks, and rolls back on failure. See README "Automated image updates & host deployment".
+- On the server, `deploy/homelab-update.sh` (timer: every 30 min) deploys whatever is on `main`: pulls the pinned images, copies managed files, restarts only changed services, health-checks, and rolls back on failure. The updater script itself is not self-updated: reinstall `/usr/local/bin/homelab-update.sh` after changing `deploy/homelab-update.sh` (and keep the deployed-rev reconcile in mind). See README "Automated image updates & host deployment".
 
 ## Local development / verification
 
