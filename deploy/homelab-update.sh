@@ -78,7 +78,20 @@ log() { printf '[homelab-update] %s\n' "$*"; }
 die() { log "ERROR: $*" >&2; exit 1; }
 
 http_code() {
-  curl -sS -o /dev/null --max-time 10 -w '%{http_code}' "$1" 2>/dev/null || echo 000
+  local url=$1 host
+  # Connect to Caddy on loopback instead of resolving the public hostname, so
+  # stale/negative resolver caches or hairpin NAT cannot fail a healthy deploy.
+  # SNI and certificate validation still use the real hostname.
+  host=${url#*://}
+  host=${host%%/*}
+  host=${host%%:*}
+  curl -sS -o /dev/null --max-time 10 \
+    --resolve "$host:443:127.0.0.1" \
+    -w '%{http_code}' "$url" 2>/dev/null || echo 000
+}
+
+unit_exists() { # unit
+  [ "$(systemctl show -p LoadState --value "$1" 2>/dev/null)" != "not-found" ]
 }
 
 wait_http() { # url expected [tries]
@@ -126,17 +139,24 @@ restore_backup() { # backup_dir
   local bdir=$1 f
   [ -d "$bdir" ] || return 0
   if [ -f "$bdir/added.txt" ]; then
-    while read -r f; do rm -f "$f"; done < "$bdir/added.txt"
+    while IFS= read -r f; do
+      [ -n "$f" ] && rm -f -- "$f"
+    done < "$bdir/added.txt"
   fi
   if [ -e "$bdir/Caddyfile" ]; then
     install -m 644 "$bdir/Caddyfile" "$ETC_CADDY_DIR/Caddyfile"
   fi
   for f in "$bdir"/sites/*; do
-    [ -e "$f" ] && install -m 644 "$f" "$ETC_CADDY_DIR/sites/$(basename "$f")"
+    if [ -e "$f" ]; then
+      install -m 644 "$f" "$ETC_CADDY_DIR/sites/$(basename "$f")"
+    fi
   done
   for f in "$bdir"/systemd/*; do
-    [ -e "$f" ] && install -m 644 "$f" "$ETC_SYSTEMD_DIR/$(basename "$f")"
+    if [ -e "$f" ]; then
+      install -m 644 "$f" "$ETC_SYSTEMD_DIR/$(basename "$f")"
+    fi
   done
+  return 0
 }
 
 podman_pull() { # image_ref
@@ -289,11 +309,36 @@ main() {
     for unit in "${ordered[@]}"; do
       systemctl stop "$unit" 2>/dev/null || true
     done
-    restore_backup "$backup_dir"
-    systemctl daemon-reload
+    if ! restore_backup "$backup_dir"; then
+      log "rollback warning: restore_backup returned non-zero" >&2
+    fi
+    if ! systemctl daemon-reload; then
+      log "rollback warning: daemon-reload failed" >&2
+    fi
+    local rollback_failed=0
     for unit in "${ordered[@]}"; do
-      systemctl restart "$unit" 2>/dev/null || true
+      # Units introduced by the failed deployment disappear after rollback.
+      if ! unit_exists "$unit"; then
+        log "rollback: $unit no longer exists; skipping"
+        continue
+      fi
+      log "rollback: restarting $unit"
+      if ! systemctl restart "$unit"; then
+        log "rollback: failed to restart $unit" >&2
+        rollback_failed=1
+      fi
     done
+    # The edge must never be left stopped because a rollback hiccuped.
+    if unit_exists caddy.service && ! systemctl is-active --quiet caddy.service; then
+      log "rollback: starting caddy.service"
+      systemctl start caddy.service || {
+        log "rollback: failed to start caddy.service" >&2
+        rollback_failed=1
+      }
+    fi
+    if [ "$rollback_failed" = 1 ]; then
+      die "deployment of $target_rev failed and rollback was incomplete. Previous files were restored; manually verify/start the affected services and inspect: journalctl -u homelab-update.service -e."
+    fi
     die "deployment of $target_rev failed and was rolled back (previous files restored). Inspect: journalctl -u homelab-update.service -e and the service status above."
   fi
 
