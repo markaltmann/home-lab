@@ -37,3 +37,25 @@ hmac_key: "CHANGE_ME_HMAC_KEY"
 
 use_pubsub_feeds: true
 use_innertube_for_captions: true
+
+# Durable admin-tunable settings. The Invidious admin preferences page exposes
+# these controls, but its write to /invidious/config/config.yml cannot persist
+# on the read-only container. Change them here, refresh the `invidious-config`
+# Podman secret, and restart `invidious.service` instead.
+admins:
+  - mark@altmann.it
+
+popular_enabled: true
+captcha_enabled: true
+login_enabled: true
+registration_enabled: true
+statistics_enabled: false
+modified_source_code_url: null
+
+default_user_preferences:
+  default_home: Popular
+  feed_menu:
+    - Popular
+    - Trending
+    - Subscriptions
+    - Playlists
