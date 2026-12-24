@@ -192,6 +192,17 @@ cscli bouncers add caddy
 
   - Inside the container, the podman host is the bridge gateway `172.19.0.1`, so `CROWDSEC_API_URL=http://172.19.0.1:8080/`. (Alternative: `host.containers.internal`, which podman also maps to the gateway on a rootful bridge network.)
   - Keep `enable_hard_fails` commented out while bringing this up so Caddy starts even when the LAPI isn't reachable yet; the bouncer then streams decisions every `ticker_interval` (60s by default) once connectivity works.
+  - Caddy writes structured JSON access logs to stdout (`access_log` snippet imported by every site fragment), which Podman forwards to journald. On the host, install the Caddy CrowdSec collection (`cscli collections install crowdsecurity/caddy` — parser `crowdsecurity/caddy-logs` plus `base-http-scenarios`) and add an acquisition drop-in `/etc/crowdsec/acquis.d/caddy.yaml`:
+
+```yaml
+source: journalctl
+journalctl_filter:
+  - "_SYSTEMD_UNIT=caddy.service"
+labels:
+  type: syslog
+```
+
+Then run `systemctl reload crowdsec` and confirm `cscli metrics show acquisition` lists `journalctl:journalctl-_SYSTEMD_UNIT=caddy.service` with parsed lines after web requests. The updater does not manage CrowdSec config; this is host-managed.
 - QUIC UDP buffers (Caddy serves HTTP/3 on 443/udp; the kernel defaults are too small). Add to `/etc/sysctl.conf` on the host and reboot or `sysctl -p`:
 
 ```sh

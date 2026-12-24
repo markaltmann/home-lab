@@ -47,5 +47,15 @@
 	}
 }
 
+# Structured JSON access logs on stdout (captured by journald). The host
+# CrowdSec agent reads caddy.service via journalctl with the
+# crowdsecurity/caddy collection (caddy-logs parser + base HTTP scenarios).
+(access_log) {
+	log {
+		output stdout
+		format json
+	}
+}
+
 # Import per-site configs from `sites/` directory
 import sites/*
