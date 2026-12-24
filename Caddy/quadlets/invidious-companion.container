@@ -1,0 +1,40 @@
+[Unit]
+Description=Invidious Companion YouTube Stream Proxy
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=quay.io/invidious/invidious-companion:2026.11.27-2476628@sha256:1af9181595a226338ee3133cce04b34af4fd6491de12928496ec4df3067a181a
+ContainerName=invidious-companion
+HostName=invidious-companion
+# Secret key must exactly match invidious_companion_key in Invidious config.
+Secret=invidious-companion-key,type=env,target=SERVER_SECRET_KEY
+# :U chowns a newly created named volume to appuser (10001:65533).
+Volume=invidious_companion_cache:/var/tmp/youtubei.js:U
+Network=caddynet.network
+# Static IP in the reserved range (.2 Caddy, .3 Pocket ID, .4 whoami, .5 SearXNG).
+IP=172.19.0.7
+# Static MAC keeps bridge ARP stable across container restarts.
+PodmanArgs=--mac-address=02:19:00:00:00:07
+# No PublishPort on purpose: public /companion/* traffic goes through Caddy.
+ReadOnly=true
+ReadOnlyTmpfs=true
+# Upstream image runs as appuser (UID/GID 10001:65533).
+User=10001
+Group=65533
+NoNewPrivileges=true
+DropCapability=ALL
+PidsLimit=512
+Memory=1g
+HealthCmd=CMD /thc
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=30s
+
+[Service]
+Restart=always
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target default.target

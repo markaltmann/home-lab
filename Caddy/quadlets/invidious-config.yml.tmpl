@@ -1,0 +1,39 @@
+# Invidious runtime configuration (contains secrets) — copy to
+# /etc/invidious/config.yml, fill in the placeholders, then expose it to the
+# container through the Podman secret `invidious-config`:
+#
+#   install -d -m 755 /etc/invidious
+#   install -m 600 Caddy/quadlets/invidious-config.yml.tmpl /etc/invidious/config.yml
+#   vi /etc/invidious/config.yml
+#   podman secret create --replace invidious-config /etc/invidious/config.yml
+#
+# Do NOT commit the filled-in copy. The quadlet mounts the secret at
+# /run/secrets/config.yml (INVIDIOUS_CONFIG_FILE, uid/gid 1000, mode 0400).
+# The database password and companion key must match the
+# `invidious-db-password` and `invidious-companion-key` Podman secrets.
+
+db:
+  user: invidious
+  password: "CHANGE_ME_DB_PASSWORD"
+  host: invidious-db
+  port: 5432
+  dbname: invidious
+
+check_tables: true
+
+domain: yt.altmann.it
+https_only: true
+external_port: 443
+
+# Companion key: exactly 16 alphanumeric characters, matching the
+# `invidious-companion-key` Podman secret (do NOT reuse hmac_key).
+invidious_companion:
+  - private_url: "http://invidious-companion:8282/companion"
+    public_url: "https://yt.altmann.it/companion"
+invidious_companion_key: "CHANGE_ME_KEY16"
+
+# Random signing key for CSRF tokens, cookies and PubSubHubbub (e.g. pwgen 20 1).
+hmac_key: "CHANGE_ME_HMAC_KEY"
+
+use_pubsub_feeds: true
+use_innertube_for_captions: true

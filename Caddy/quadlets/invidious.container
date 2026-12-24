@@ -1,0 +1,41 @@
+[Unit]
+Description=Invidious YouTube Frontend
+After=network-online.target invidious-db.service invidious-companion.service
+Wants=network-online.target invidious-db.service invidious-companion.service
+
+[Container]
+Image=quay.io/invidious/invidious:2026.12.14-1ee5530-arm64@sha256:94c72b1a290ade71332eb4e385329345a89158548fada39bde632595d85d19d8
+ContainerName=invidious
+HostName=invidious
+Environment=INVIDIOUS_CONFIG_FILE=/run/secrets/config.yml
+# Config file (DB password, HMAC key, companion key) comes from a Podman secret.
+Secret=invidious-config,type=mount,target=config.yml,uid=1000,gid=1000,mode=0400
+Network=caddynet.network
+# Static IP in the reserved range (.2 Caddy, .3 Pocket ID, .4 whoami, .5 SearXNG).
+IP=172.19.0.8
+# Static MAC keeps bridge ARP stable across container restarts.
+PodmanArgs=--mac-address=02:19:00:00:00:08
+# No PublishPort on purpose: Invidious is only reachable through Caddy.
+ReadOnly=true
+ReadOnlyTmpfs=true
+# Upstream image runs as invidious (UID/GID 1000).
+User=1000
+Group=1000
+NoNewPrivileges=true
+DropCapability=ALL
+PidsLimit=512
+Memory=2g
+HealthCmd=CMD /usr/bin/wget -q --spider http://127.0.0.1:3000/api/v1/stats
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=30s
+
+[Service]
+Restart=always
+# Invidious recommends periodic restarts to mitigate long-running memory leaks.
+RuntimeMaxSec=1h
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target default.target

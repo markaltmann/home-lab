@@ -17,5 +17,14 @@ FROM ghcr.io/pocket-id/pocket-id:v3.3.0@sha256:61e663242502fd0db1207219b3837ac08
 # quadlet: searxng.container
 FROM docker.io/searxng/searxng:2026.12.23-83df62b08@sha256:12a3ae4fb007c08a874606c05d9ba6d1a54e071c7dd1774c7929b3a4e53c8464
 
+# quadlet: invidious-db.container
+FROM docker.io/library/postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+
+# quadlet: invidious-companion.container
+FROM quay.io/invidious/invidious-companion:2026.11.27-2476628@sha256:1af9181595a226338ee3133cce04b34af4fd6491de12928496ec4df3067a181a
+
+# quadlet: invidious.container
+FROM quay.io/invidious/invidious:2026.12.14-1ee5530-arm64@sha256:94c72b1a290ade71332eb4e385329345a89158548fada39bde632595d85d19d8
+
 # quadlet: whoami.container
 FROM docker.io/containous/whoami:latest

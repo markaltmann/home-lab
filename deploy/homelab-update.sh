@@ -11,12 +11,15 @@
 #
 # Managed (overwritten) on the server:
 #   Caddy/Caddyfile                   -> /etc/caddy/Caddyfile
-#   Caddy/sites/auth.conf, searxng.conf -> /etc/caddy/sites/
+#   Caddy/sites/auth.conf, searxng.conf, invidious.conf -> /etc/caddy/sites/
 #   Caddy/quadlets/caddy.container,
 #             pocket-id.container,
-#             searxng.container        -> /etc/containers/systemd/
-# Never touched: /etc/caddy/.env, /etc/pocket-id/, Podman secrets, UFW,
-# CrowdSec, sysctl (host-managed).
+#             searxng.container,
+#             invidious-db.container,
+#             invidious-companion.container,
+#             invidious.container        -> /etc/containers/systemd/
+# Never touched: /etc/caddy/.env, /etc/pocket-id/, /etc/invidious/, Podman
+# secrets, UFW, CrowdSec, sysctl (host-managed).
 #
 # Install (see README.md "Automated image updates & host deployment"):
 #   install -m 755 deploy/homelab-update.sh /usr/local/bin/homelab-update.sh
@@ -45,8 +48,15 @@ KEEP_BACKUPS=5
 # Production services managed by this script (whoami/hello are smoke-test
 # examples and are deliberately not deployed).
 NETWORK_QUADLET="caddynet.network"
-CONTAINER_QUADLETS=(caddy.container pocket-id.container searxng.container)
-SITES=(auth.conf searxng.conf)
+CONTAINER_QUADLETS=(
+  caddy.container
+  pocket-id.container
+  searxng.container
+  invidious-db.container
+  invidious-companion.container
+  invidious.container
+)
+SITES=(auth.conf searxng.conf invidious.conf)
 
 # HTTP health checks after any restart ("<url> <expected status>").
 HEALTH_CHECKS=(
@@ -54,6 +64,9 @@ HEALTH_CHECKS=(
   "https://auth.altmann.it/ 200"
   "https://searx.altmann.it/healthz 200"
   "https://searx.altmann.it/ 200"
+  "https://yt.altmann.it/api/v1/stats 200"
+  # Unauthenticated companion API must be rejected (proves the /companion/* route).
+  "https://yt.altmann.it/companion/youtubei/v1/player 401"
 )
 
 log() { printf '[homelab-update] %s\n' "$*"; }
@@ -64,7 +77,7 @@ http_code() {
 }
 
 wait_http() { # url expected [tries]
-  local url=$1 want=$2 tries=${3:-12} i=0 got
+  local url=$1 want=$2 tries=${3:-24} i=0 got
   while :; do
     got=$(http_code "$url")
     if [ "$got" = "$want" ]; then
@@ -161,7 +174,7 @@ main() {
   # Network changes are rare and a bridge cannot be re-created while containers
   # are attached; require a manual step instead of half-applying it.
   if ! cmp -s "$repo_quadlets/$NETWORK_QUADLET" "$ETC_SYSTEMD_DIR/$NETWORK_QUADLET"; then
-    die "$NETWORK_QUADLET changed on main ($target_rev). Redeploy manually: stop caddy/pocket-id/searxng, 'systemctl stop caddynet-network.service', install the new file, 'systemctl daemon-reload', then start network -> upstreams -> caddy."
+    die "$NETWORK_QUADLET changed on main ($target_rev). Redeploy manually: stop caddy/pocket-id/searxng/invidious services, 'systemctl stop caddynet-network.service', install the new file, 'systemctl daemon-reload', then start network -> upstreams -> caddy."
   fi
 
   # 1. Pull every pinned image BEFORE touching any file (fail-safe).
@@ -222,9 +235,12 @@ main() {
     exit 0
   fi
 
-  # Restart order: upstreams first, Caddy (the edge) last.
+  # Restart order: upstreams first, Caddy (the edge) last. For Invidious,
+  # database -> companion -> app.
   local ordered=()
-  for unit in pocket-id.service searxng.service caddy.service; do
+  for unit in pocket-id.service searxng.service \
+      invidious-db.service invidious-companion.service invidious.service \
+      caddy.service; do
     case " ${changed[*]} " in
       *" $unit "*) ordered+=("$unit") ;;
     esac
