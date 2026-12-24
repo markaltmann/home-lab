@@ -306,9 +306,12 @@ podman exec searxng wget -q --spider http://127.0.0.1:8080/healthz && echo inter
 ```
 
    - `searxng` runs as UID/GID `977`, has a read-only rootfs and no Linux capabilities, publishes no host ports, and resolves on `caddynet` as `searxng` (Caddy proxies `searxng:8080`). Its `settings.yml` is generated on first start in the `searxng_config` volume with a random `secret_key`.
-   - DuckDuckGo workaround: the legacy `duckduckgo` engine (no-JS `html.duckduckgo.com`) returns CAPTCHA/403 from this server's Hetzner IP, so `searxng_config`'s `settings.yml` disables it and enables the browser-style `duckduckgo web` engine instead. If `searxng_config` is ever recreated, re-add this block to `settings.yml` and restart `searxng.service`:
+   - DuckDuckGo workaround and instance contact link: the legacy `duckduckgo` engine (no-JS `html.duckduckgo.com`) returns CAPTCHA/403 from this server's Hetzner IP, so `searxng_config`'s `settings.yml` disables it and enables the browser-style `duckduckgo web` engine instead; `general.contact_url` points at the maintainer's blog (`https://mark.altmann.it`), rendered as the "Contact instance maintainer" link and required by the Wikipedia/Wikidata/OSM engines. If `searxng_config` is ever recreated, re-add these blocks to `settings.yml` and restart `searxng.service`:
 
 ```yaml
+general:
+  contact_url: "https://mark.altmann.it"
+
 engines:
   - name: duckduckgo
     disabled: true
@@ -316,7 +319,7 @@ engines:
     disabled: false
 ```
 
-   - Expected first-boot log noise: engines requiring `general.contact_url` (Wikipedia/Wikidata/OSM) or Tor (ahmia/torch) are skipped until configured; search still works via the default engines.
+   - Expected first-boot log noise: Tor engines (`ahmia`, `torch`) are skipped until configured with a Tor proxy; search still works via the default engines.
 
 7. Invidious checks:
 
