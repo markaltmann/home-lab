@@ -1,0 +1,44 @@
+[Unit]
+Description=Comet PostgreSQL Database
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=docker.io/library/postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+ContainerName=comet-db
+HostName=comet-db
+Environment=POSTGRES_DB=comet
+Environment=POSTGRES_USER=comet
+Environment=POSTGRES_PASSWORD_FILE=/run/secrets/db_password
+Secret=comet-db-password,type=mount,target=db_password,uid=70,gid=70,mode=0400
+# PostgreSQL 18 keeps versioned data under /var/lib/postgresql; :U chowns a fresh volume to postgres (70:70).
+Volume=comet_db_data:/var/lib/postgresql:U
+Network=caddynet.network
+# Static IP in the reserved range (.2 Caddy, .3 Pocket ID, .4 whoami, .5 SearXNG, .6 Invidious DB, .7 Companion, .8 Invidious).
+IP=172.19.0.9
+# Static MAC keeps bridge ARP stable across container restarts.
+PodmanArgs=--mac-address=02:19:00:00:00:09
+# No PublishPort on purpose: Postgres is only reachable through caddynet.
+Exec=postgres -c shared_buffers=128MB -c effective_cache_size=384MB -c maintenance_work_mem=64MB -c checkpoint_completion_target=0.9 -c wal_buffers=8MB -c random_page_cost=1.1 -c effective_io_concurrency=200 -c work_mem=8MB -c max_connections=100
+ReadOnly=true
+ReadOnlyTmpfs=true
+# PostgreSQL needs a writable Unix socket directory.
+Tmpfs=/run/postgresql:rw,mode=0777
+User=70
+Group=70
+NoNewPrivileges=true
+DropCapability=ALL
+PidsLimit=256
+Memory=512m
+HealthCmd=CMD pg_isready -U comet -d comet
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=15s
+
+[Service]
+Restart=always
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target default.target

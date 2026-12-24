@@ -26,5 +26,11 @@ FROM quay.io/invidious/invidious-companion:2026.11.27-2476628@sha256:1af9181595a
 # quadlet: invidious.container
 FROM quay.io/invidious/invidious:2026.12.14-1ee5530-arm64@sha256:94c72b1a290ade71332eb4e385329345a89158548fada39bde632595d85d19d8
 
+# quadlet: comet-db.container
+FROM docker.io/library/postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+
+# quadlet: comet.container
+FROM docker.io/g0ldyy/comet:latest@sha256:3dcb2b1802bcc45ea9c1f1206088985baa88a8321ab3cb3408976356bfa8bbb3
+
 # quadlet: whoami.container
 FROM docker.io/containous/whoami:latest

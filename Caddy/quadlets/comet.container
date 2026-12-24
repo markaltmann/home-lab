@@ -1,0 +1,44 @@
+[Unit]
+Description=Comet Torrent Indexer
+After=network-online.target comet-db.service
+Wants=network-online.target comet-db.service
+
+[Container]
+Image=docker.io/g0ldyy/comet:latest@sha256:3dcb2b1802bcc45ea9c1f1206088985baa88a8321ab3cb3408976356bfa8bbb3
+ContainerName=comet
+HostName=comet
+# Non-secret runtime configuration. Passwords, DB URL, and API token come from Podman secrets.
+EnvironmentFile=/etc/comet/comet.env
+Secret=comet-admin-password,type=env,target=ADMIN_DASHBOARD_PASSWORD
+Secret=comet-configure-password,type=env,target=CONFIGURE_PAGE_PASSWORD
+Secret=comet-public-api-token,type=env,target=PUBLIC_API_TOKEN
+Secret=comet-db-url,type=env,target=DATABASE_URL
+# :U chowns a fresh volume to the configured container user (65532:65532).
+Volume=comet_data:/app/data:U
+Network=caddynet.network
+# Static IP in the reserved range (.2 Caddy, .3 Pocket ID, .4 whoami, .5 SearXNG, .6 Invidious DB, .7 Companion, .8 Invidious).
+IP=172.19.0.10
+# Static MAC keeps bridge ARP stable across container restarts.
+PodmanArgs=--mac-address=02:19:00:00:00:10
+# No PublishPort on purpose: Comet is only reachable through Caddy.
+ReadOnly=true
+ReadOnlyTmpfs=true
+Tmpfs=/tmp:rw,size=64m,mode=1777
+User=65532
+Group=65532
+NoNewPrivileges=true
+DropCapability=ALL
+PidsLimit=512
+Memory=1g
+HealthCmd=CMD python -m comet.healthcheck
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=60s
+
+[Service]
+Restart=always
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target default.target

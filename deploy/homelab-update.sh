@@ -11,15 +11,17 @@
 #
 # Managed (overwritten) on the server:
 #   Caddy/Caddyfile                   -> /etc/caddy/Caddyfile
-#   Caddy/sites/auth.conf, searxng.conf, invidious.conf -> /etc/caddy/sites/
+#   Caddy/sites/auth.conf, searxng.conf, invidious.conf, comet.conf -> /etc/caddy/sites/
 #   Caddy/quadlets/caddy.container,
 #             pocket-id.container,
 #             searxng.container,
 #             invidious-db.container,
 #             invidious-companion.container,
-#             invidious.container        -> /etc/containers/systemd/
-# Never touched: /etc/caddy/.env, /etc/pocket-id/, /etc/invidious/, Podman
-# secrets, UFW, CrowdSec, sysctl (host-managed).
+#             invidious.container,
+#             comet-db.container,
+#             comet.container             -> /etc/containers/systemd/
+# Never touched: /etc/caddy/.env, /etc/pocket-id/, /etc/invidious/, /etc/comet/,
+# Podman secrets, UFW, CrowdSec, sysctl (host-managed).
 #
 # Install (see README.md "Automated image updates & host deployment"):
 #   install -m 755 deploy/homelab-update.sh /usr/local/bin/homelab-update.sh
@@ -55,8 +57,10 @@ CONTAINER_QUADLETS=(
   invidious-db.container
   invidious-companion.container
   invidious.container
+  comet-db.container
+  comet.container
 )
-SITES=(auth.conf searxng.conf invidious.conf)
+SITES=(auth.conf searxng.conf invidious.conf comet.conf)
 
 # HTTP health checks after any restart ("<url> <expected status>").
 HEALTH_CHECKS=(
@@ -67,6 +71,7 @@ HEALTH_CHECKS=(
   "https://yt.altmann.it/api/v1/stats 200"
   # Unauthenticated companion API must be rejected (proves the /companion/* route).
   "https://yt.altmann.it/companion/youtubei/v1/player 401"
+  "https://comet.altmann.it/health 200"
 )
 
 log() { printf '[homelab-update] %s\n' "$*"; }
@@ -174,7 +179,7 @@ main() {
   # Network changes are rare and a bridge cannot be re-created while containers
   # are attached; require a manual step instead of half-applying it.
   if ! cmp -s "$repo_quadlets/$NETWORK_QUADLET" "$ETC_SYSTEMD_DIR/$NETWORK_QUADLET"; then
-    die "$NETWORK_QUADLET changed on main ($target_rev). Redeploy manually: stop caddy/pocket-id/searxng/invidious services, 'systemctl stop caddynet-network.service', install the new file, 'systemctl daemon-reload', then start network -> upstreams -> caddy."
+    die "$NETWORK_QUADLET changed on main ($target_rev). Redeploy manually: stop caddy/pocket-id/searxng/invidious/comet services, 'systemctl stop caddynet-network.service', install the new file, 'systemctl daemon-reload', then start network -> upstreams -> caddy."
   fi
 
   # 1. Pull every pinned image BEFORE touching any file (fail-safe).
@@ -236,10 +241,11 @@ main() {
   fi
 
   # Restart order: upstreams first, Caddy (the edge) last. For Invidious,
-  # database -> companion -> app.
+  # database -> companion -> app; Comet, database -> app.
   local ordered=()
   for unit in pocket-id.service searxng.service \
       invidious-db.service invidious-companion.service invidious.service \
+      comet-db.service comet.service \
       caddy.service; do
     case " ${changed[*]} " in
       *" $unit "*) ordered+=("$unit") ;;
