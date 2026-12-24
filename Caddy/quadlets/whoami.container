@@ -6,12 +6,17 @@ Wants=network-online.target
 [Container]
 Image=docker.io/containous/whoami:latest
 ContainerName=whoami
-Hostname=whoami
-Restart=always
+HostName=whoami
 Network=caddynet.network
+# Static IP in the reserved range (.2 Caddy, .3 Pocket ID).
+IP=172.19.0.4
+# Static MAC keeps bridge ARP stable across container restarts.
+PodmanArgs=--mac-address=02:19:00:00:00:04
 ReadOnly=true
 NoNewPrivileges=true
+# whoami listens on container port 80 but drops all other capabilities.
 DropCapability=ALL
+AddCapability=CAP_NET_BIND_SERVICE
 
 [Service]
 Restart=always

@@ -1,0 +1,12 @@
+[Unit]
+Description=Homelab pull-based update (pull pinned images, restart changed services)
+Documentation=https://github.com/markaltmann/home-lab
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/homelab-update.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

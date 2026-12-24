@@ -1,0 +1,11 @@
+[Unit]
+Description=Run homelab-update periodically (poll main for new pinned images)
+
+[Timer]
+OnCalendar=*-*-* *:0/30
+RandomizedDelaySec=5min
+Persistent=true
+Unit=homelab-update.service
+
+[Install]
+WantedBy=timers.target

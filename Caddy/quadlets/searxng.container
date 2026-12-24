@@ -1,0 +1,39 @@
+[Unit]
+Description=SearXNG Metasearch Engine
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=docker.io/searxng/searxng:2026.12.23-83df62b08@sha256:12a3ae4fb007c08a874606c05d9ba6d1a54e071c7dd1774c7929b3a4e53c8464
+ContainerName=searxng
+HostName=searxng
+Environment=SEARXNG_BASE_URL=https://searx.altmann.it/
+Volume=searxng_config:/etc/searxng
+Volume=searxng_cache:/var/cache/searxng
+Network=caddynet.network
+# Static IP in the reserved range (.2 Caddy, .3 Pocket ID, .4 optional whoami).
+IP=172.19.0.5
+# Static MAC keeps bridge ARP stable across container restarts.
+PodmanArgs=--mac-address=02:19:00:00:00:05
+# No PublishPort on purpose: SearXNG is only reachable through Caddy.
+ReadOnly=true
+ReadOnlyTmpfs=true
+# Upstream image creates the searxng user (UID/GID 977).
+User=977
+Group=977
+NoNewPrivileges=true
+DropCapability=ALL
+PidsLimit=256
+Memory=512m
+HealthCmd=CMD /usr/bin/wget -q --spider http://127.0.0.1:8080/healthz
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=15s
+
+[Service]
+Restart=always
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target default.target

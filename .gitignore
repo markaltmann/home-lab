@@ -18,3 +18,7 @@ config/
 # OS & editor artifacts
 .DS_Store
 *.swp
+
+# Python bytecode
+__pycache__/
+*.pyc

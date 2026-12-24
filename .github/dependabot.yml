@@ -22,3 +22,23 @@ updates:
         patterns:
           - "*"
 
+  # Container images used by the Podman quadlets. Dependabot's Docker ecosystem
+  # scans Containerfile but not Podman's *.container files, so the Caddy/quadlets/Containerfile
+  # helper mirrors the quadlet images and .github/workflows/sync-quadlet-images.yml
+  # copies updates into the real quadlets after a merge.
+  - package-ecosystem: "docker"
+    directory: "/Caddy/quadlets"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+      - "docker"
+    groups:
+      quadlet-images:
+        patterns:
+          - "*"
+    # The custom Caddy image is built and digest-pinned by the docker-image
+    # workflow itself; Dependabot must not track it (the GHCR package is
+    # private, so Dependabot cannot query it without registry credentials).
+    ignore:
+      - dependency-name: "ghcr.io/markaltmann/home-lab/caddy"

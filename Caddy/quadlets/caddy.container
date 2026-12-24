@@ -6,17 +6,19 @@ Wants=network-online.target
 [Container]
 Image=ghcr.io/markaltmann/home-lab/caddy:latest
 ContainerName=caddy
-Hostname=caddy
-Restart=always
+HostName=caddy
 PublishPort=80:80
 PublishPort=443:443
 PublishPort=443:443/udp
 EnvironmentFile=/etc/caddy/.env
-Volume=/etc/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-Volume=/etc/caddy/sites:/etc/caddy/sites:ro
+Volume=/etc/caddy/Caddyfile:/etc/caddy/Caddyfile:ro,Z
+Volume=/etc/caddy/sites:/etc/caddy/sites:ro,Z
 Volume=caddy_data:/data
 Volume=caddy_config:/config
 Network=caddynet.network
+IP=172.19.0.2
+# Static MAC keeps bridge ARP stable across container restarts.
+PodmanArgs=--mac-address=02:19:00:00:00:02
 ReadOnly=true
 NoNewPrivileges=true
 DropCapability=ALL

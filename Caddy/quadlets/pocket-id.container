@@ -1,0 +1,43 @@
+[Unit]
+Description=Pocket ID OIDC Identity Provider
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=ghcr.io/pocket-id/pocket-id:v3.3.0@sha256:61e663242502fd0db1207219b3837ac08e6cfa3b82c5391b22852a5fd758aa75
+ContainerName=pocket-id
+HostName=pocket-id
+# Non-secret runtime configuration. The encryption key comes from a Podman secret.
+EnvironmentFile=/etc/pocket-id/pocket-id.env
+# Mount the encryption key file at /run/secrets/encryption_key (ENCRYPTION_KEY_FILE).
+Secret=pocket-id-encryption-key,type=mount,target=encryption_key,uid=65532,gid=65532,mode=0400
+Volume=pocket_id_data:/app/data
+Volume=pocket_id_cache:/app/cache
+Network=caddynet.network
+# Static IP keeps TRUST_PROXY and firewall rules deterministic (.2 is Caddy, .4 whoami).
+IP=172.19.0.3
+# Static MAC keeps bridge ARP stable across container restarts.
+PodmanArgs=--mac-address=02:19:00:00:00:03
+# No PublishPort on purpose: Pocket ID is only reachable through Caddy.
+ReadOnly=true
+ReadOnlyTmpfs=true
+User=65532
+Group=65532
+NoNewPrivileges=true
+DropCapability=ALL
+PidsLimit=256
+Memory=512m
+# The Pocket ID image is distroless (no /bin/sh); prefix with CMD so Podman
+# stores an exec-form healthcheck instead of CMD-SHELL.
+HealthCmd=CMD /app/pocket-id healthcheck
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=10s
+
+[Service]
+Restart=always
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target default.target

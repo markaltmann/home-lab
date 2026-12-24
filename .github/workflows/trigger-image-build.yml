@@ -12,6 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # Erforderlich zum Pushen von Änderungen
+      actions: write # Erforderlich zum Auslösen des Image-Builds
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -56,6 +57,7 @@ jobs:
           printf 'caddy-dns-inwx-commit=%s\n' "${{ steps.refs.outputs.inwx-sha }}" >> "$file"
 
       - name: Commit and push refs.txt
+        id: commit
         run: |
           git config --global user.email "bot@altmann.it"
           git config --global user.name "GitHub Actions Bot"
@@ -63,6 +65,16 @@ jobs:
           if ! git diff --cached --exit-code; then
             git commit -m "Update external references"
             git push
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "No changes to refs.txt, skipping commit."
           fi
+
+      # Pushes made with GITHUB_TOKEN do not trigger other workflows, so the
+      # image build must be dispatched explicitly after refs.txt changes.
+      - name: Trigger Caddy image build
+        if: steps.commit.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run docker-image.yml --repo "$GITHUB_REPOSITORY" --ref main

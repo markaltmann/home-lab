@@ -12,13 +12,17 @@ There is **no application source code** here; the “product” is the container
 
 - `Caddy/Dockerfile.caddy` — multi-stage build that runs `xcaddy build` to compile a custom `caddy` binary, then copies it into a Wolfi base image.
 - `Caddy/Caddyfile` — example Caddy configuration (global settings + `import sites/*`).
-- `Caddy/sites/` — one Caddyfile fragment per hostname.
-- `Caddy/quadlets/` — deployment artifacts for systemd quadlets: `caddy.container`, `whoami.container` (test upstream), `caddynet.network` (172.19.0.0/16 bridge, interface `caddynet0`), `.env.tmpl` (env template; fill values on the server as `/etc/caddy/.env`, never commit filled copies).
+- `Caddy/sites/` — one Caddyfile fragment per hostname (including `auth.conf` for Pocket ID at `auth.altmann.it`; its `/api/admin/*` and `/api/signup/setup` APIs are restricted to private client ranges plus an explicit home-admin IP allowlist).
+- `Caddy/quadlets/` — deployment artifacts for systemd quadlets: `caddy.container` (static IP `172.19.0.2`/MAC), `whoami.container` (optional smoke-test upstream example, not deployed in production, static IP `172.19.0.4`/MAC), `pocket-id.container` (hardened Pocket ID for `auth.altmann.it`, static IP `172.19.0.3`/MAC, pinned digest, secret-mounted encryption key, no published ports, exec-form healthcheck for the distroless image), `searxng.container` (SearXNG for `searx.altmann.it`, static IP `172.19.0.5`/MAC, upstream image pinned by tag+digest, no published ports, UID/GID `977`, read-only rootfs, named volumes `searxng_config`/`searxng_cache`), `caddynet.network` (172.19.0.0/16 bridge, interface `caddynet0`, dynamic range `172.19.0.128/25`), `.env.tmpl` (Caddy env template; fill values on the server as `/etc/caddy/.env`, never commit filled copies), `pocket-id.env.tmpl` (non-secret Pocket ID runtime env for `/etc/pocket-id/pocket-id.env`).
 - `Caddy/podman-compose.yml` — dev-only compose stack for quick local testing.
+- `Caddy/quadlets/Containerfile` — Dependabot-tracked manifest that mirrors the quadlet `Image=` references (Dependabot's Docker ecosystem cannot parse Podman `*.container` files). Quadlet image references are only ever written through `scripts/quadlet-images.py`.
+- `scripts/quadlet-images.py` — syncs `Caddy/quadlets/Containerfile` with the `*.container` quadlets (`--check` verifies without writing, plain run syncs, `set <quadlet> <image-ref>` updates one entry).
+- `deploy/` — host-side GitOps updater: `homelab-update.sh` plus `homelab-update.service`/`homelab-update.timer` (poll `main`, pull pinned images, restart changed services, health-check, rollback on failure).
 - `refs.txt` — versions used for labeling/build metadata and as the change trigger for the image build workflow.
 - `.github/workflows/`
-  - `docker-image.yml` — builds and pushes multi-arch image when `refs.txt` changes.
-  - `trigger-image-build.yml` — scheduled workflow that checks upstream versions and updates `refs.txt`.
+  - `docker-image.yml` — builds the multi-arch image when `refs.txt` or `Caddy/Dockerfile.caddy` changes; on `main` it pushes via `redhat-actions/push-to-registry`, records the digest, and commits the pinned `:latest@sha256:...` reference into `Caddy/quadlets/Containerfile` and `caddy.container`.
+  - `trigger-image-build.yml` — scheduled workflow that checks upstream versions, updates `refs.txt`, and explicitly dispatches the image build (pushes made with `GITHUB_TOKEN` do not trigger other workflows).
+  - `sync-quadlet-images.yml` — after Dependabot merges changes to `Caddy/quadlets/Containerfile`, copies them into the real quadlets via `scripts/quadlet-images.py` and commits. Also runs hourly on a schedule, because auto-merges performed with `GITHUB_TOKEN` do not trigger push events.
   - `osv-scanner.yml` / `scorecard.yml` — security scanning.
 
 ## Essential workflows and how to change versions
@@ -43,16 +47,22 @@ The build workflow `docker-image.yml` is configured to trigger on changes to `re
 
 In `.github/workflows/docker-image.yml`:
 - Parses `refs.txt` into environment variables.
-- Builds `./Caddy/Dockerfile.caddy` via `redhat-actions/buildah-build@v2`.
+- Builds `./Caddy/Dockerfile.caddy` via `redhat-actions/buildah-build@v3.2.0` (build only — this action version no longer pushes).
 - Targets platforms: `linux/amd64,linux/arm64`.
-- Pushes to `ghcr.io/${{ github.repository }}/caddy:latest` (i.e. `ghcr.io/markaltmann/home-lab/caddy:latest`).
+- On `main` (not on PRs), pushes the manifest to `ghcr.io/${{ github.repository }}/caddy:latest` via `redhat-actions/push-to-registry@v3.0.1`, records the pushed digest, and commits the pinned reference `ghcr.io/markaltmann/home-lab/caddy:latest@sha256:<digest>` into `Caddy/quadlets/Containerfile` and `caddy.container` (using `scripts/quadlet-images.py set`). The quadlet therefore always references an immutable image.
 
 ### Scheduled updates (CI)
 
 In `.github/workflows/trigger-image-build.yml`:
 - Uses `git ls-remote --tags` against the two Go module repos to discover latest semantic version tag.
-- Pulls `docker.io/caddy:builder` and inspects env var `CADDY_VERSION` to derive the upstream Caddy version.
-- Rewrites `refs.txt` (deletes prior keys, appends new ones, removes blank lines) and commits/pushes if changed.
+- Rewrites `refs.txt` and commits/pushes if changed.
+- Then explicitly dispatches `docker-image.yml` via `gh workflow run` (pushes made with `GITHUB_TOKEN` do not trigger other workflows, so without this the build would never run).
+
+### Quadlet image references & Dependabot
+
+- `Caddy/quadlets/Containerfile` is the single source of truth for quadlet `Image=` lines; Dependabot's Docker ecosystem watches it (`directory: /Caddy/quadlets`) but ignores the custom Caddy image (CI owns its digest pin).
+- Never hand-edit `Image=` in a `*.container` file: edit the `Containerfile` and run `python3 scripts/quadlet-images.py`.
+- On the server, `deploy/homelab-update.sh` (timer: every 30 min) deploys whatever is on `main`: pulls the pinned images, copies managed files, restarts only changed services, health-checks, and rolls back on failure. See README "Automated image updates & host deployment".
 
 ## Local development / verification
 
@@ -82,7 +92,7 @@ Note: For quick local testing we recommend using `podman-compose` (see `Caddy/po
 
 Long-term run mode (note for agents):
 
-- **Production / long-run:** podman quadlets are the canonical method — see the ready-to-use files in `Caddy/quadlets/` and the verification checklist in the "Long-term / production (systemd quadlets)" section of [README.md](README.md#long-term--production-systemd-quadlets). Deployment sketch: copy the quadlet files to `/etc/quadlet.d/` and site configs to `/etc/caddy/`, fill `/etc/caddy/.env`, then `systemctl daemon-reload && systemctl enable --now caddynet.service whoami.service caddy.service` (network → upstreams → Caddy).
+- **Production / long-run:** podman quadlets are the canonical method — see the ready-to-use files in `Caddy/quadlets/` and the deployment/verification instructions in the "Long-term / production (systemd quadlets)" section of [README.md](README.md#long-term--production-systemd-quadlets). Deployment sketch: copy the quadlet files to `/etc/containers/systemd/` (not `/etc/quadlet.d/`), config to `/etc/caddy/`, Pocket ID env to `/etc/pocket-id/pocket-id.env`, create the `pocket-id-encryption-key` Podman secret, then `systemctl daemon-reload && systemctl start caddynet-network.service pocket-id.service searxng.service caddy.service` (network → upstreams → Caddy). SearXNG config is generated into the `searxng_config` volume on first start. Quadlet units are transient: do not use `systemctl enable`; the `[Install] WantedBy=...` section in the `.container` files is applied by the generator at `daemon-reload`/boot. Ongoing updates are handled by the `homelab-update.timer` GitOps updater (see `deploy/` and the "Automated image updates & host deployment" README section) — after the initial manual deployment, config/image changes land on the server through it, not through manual file copies.
 - `podman generate systemd` is legacy — don't use it.
 - Development / test: use `podman-compose` or `podman run` as needed to iterate quickly.
 
@@ -92,7 +102,7 @@ Do NOT commit secrets into the repo. Keep `.env` out of version control and use 
 
 Whenever modifying or creating YAML (`.yml`, `.yaml`) or JSON (`.json`) files (including GitHub workflows in `.github/workflows/`, dependabot configuration, quadlets, or plugin configurations):
 - **Always validate syntax with a parser before completing changes.**
-- For YAML files: Run `ruby -e 'require "yaml"; Dir.glob(".github/**/*.yml").each { |f| YAML.load_file(f) }'` (or parse modified YAML file).
+- For YAML files: Run `ruby -e 'require "yaml"; Dir.glob(".github/**/*.yml").each { |f| YAML.load_file(f) }'` (or parse modified YAML file). If `ruby` is unavailable, use `python3 -c 'import yaml,sys; yaml.safe_load(open(sys.argv[1])); print("ok", sys.argv[1])' <file>` (PyYAML is installed on the server).
 - For JSON files: Run `python3 -m json.tool <file> > /dev/null` (or parse modified JSON file).
 - Never leave git conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) in files.
 
@@ -102,9 +112,11 @@ Whenever modifying or creating YAML (`.yml`, `.yaml`) or JSON (`.json`) files (i
 - `Caddy/Caddyfile` contains the global settings (ACME via `acme_dns inwx`, `crowdsec` provider) and imports all site fragments.
 - One fragment per host under `Caddy/sites/*.conf`, e.g. `whoami.conf` with `route { crowdsec; reverse_proxy whoami:80; }`.
 - **Upstreams are addressed by container name** (`reverse_proxy whoami:80`). This only resolves if the upstream joins `caddynet.network` in its own quadlet (`Network=caddynet.network`). Never use `localhost`/`127.0.0.1` — that is the Caddy container itself.
+- Caddy has static `IP=172.19.0.2` on `caddynet`; Pocket ID sets `TRUST_PROXY=172.19.0.2` so it trusts only Caddy and sees real client IPs. Keep both values in sync (or update both together). `Caddy/sites/auth.conf` also overrides `X-Real-IP` with the client address and restricts `/api/admin/*` plus `/api/signup/setup` to private ranges plus an explicit home-admin IP allowlist; public sign-in/OIDC remains reachable. Update the allowlisted home IP there when the ISP changes it, then restart Caddy.
 - Public sites get the `crowdsec` middleware inside a `route` block (see `whoami.conf` / `hello.conf`).
-- **Secrets must not be committed**: The configuration uses environment variables (e.g., `{$INWX_PASSWORD}`) to avoid committing secrets to version control.
-- **Syntax**: Ensure Caddyfile syntax complies with official module directives (e.g. block properties separated by spaces, no colons or quoted keys).
+- **Secrets must not be committed**: The configuration uses environment variables (e.g., `{$INWX_PASSWORD}`) to avoid committing secrets to version control. Pocket ID's encryption key is stored only as the Podman secret `pocket-id-encryption-key` and referenced via `ENCRYPTION_KEY_FILE=/run/secrets/encryption_key`; never put it in `.env` or Git.
+- **Quadlet images are digest-pinned and generated**: `Image=` lines in `*.container` files come from `Caddy/quadlets/Containerfile` via `scripts/quadlet-images.py`. Never hand-edit them; the Caddy pin is owned by the build workflow, upstream pins by Dependabot.
+- **Syntax**: Ensure Caddyfile syntax complies with official module directives (e.g., block properties separated by spaces, no colons or quoted keys).
 
 ## Security / supply chain
 
@@ -117,7 +129,7 @@ Whenever modifying or creating YAML (`.yml`, `.yaml`) or JSON (`.json`) files (i
 
 ### Add a new service behind Caddy
 
-1. Author a quadlet `<name>.container` (join `Network=caddynet.network`, **no** `PublishPort` entry) and copy it to the server's `/etc/quadlet.d/`.
+1. Author a quadlet `<name>.container` (join `Network=caddynet.network`, **no** `PublishPort` entry) and copy it to the server's `/etc/containers/systemd/`.
 2. Add a fragment `Caddy/sites/<name>.conf` with `route { crowdsec; reverse_proxy <name>:<port>; }`.
 3. Create an INWX A record pointing the hostname at the server IP. TLS and the bouncer come automatically from the global Caddyfile config; the site needs no port opened beyond Caddy's own 80/443.
 

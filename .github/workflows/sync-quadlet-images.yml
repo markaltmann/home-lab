@@ -1,0 +1,53 @@
+name: Sync Quadlet Images
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - Caddy/quadlets/Containerfile
+      - scripts/quadlet-images.py
+  schedule:
+    # Dependabot PRs are auto-merged with GITHUB_TOKEN, and pushes made with
+    # GITHUB_TOKEN do not trigger workflows — so the push trigger above does
+    # not fire for Dependabot merges. This scheduled run guarantees the
+    # quadlets are reconciled with Caddy/quadlets/Containerfile at least
+    # hourly (the sync is idempotent and exits without committing when
+    # everything already matches).
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Sync image references into quadlets
+        run: python3 scripts/quadlet-images.py
+
+      - name: Commit and push updated quadlets
+        run: |
+          if git diff --quiet -- 'Caddy/quadlets/*.container'; then
+            echo "Quadlet image references are already in sync."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Caddy/quadlets/*.container
+          git commit -m "chore: sync quadlet image references"
+          git pull --rebase origin main
+          git push

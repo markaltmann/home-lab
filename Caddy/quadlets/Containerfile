@@ -1,0 +1,21 @@
+# Dependabot-tracked source of truth for the images used by the Podman
+# quadlets in this directory.
+#
+# Dependabot's Docker ecosystem does not parse Podman *.container files, but it
+# does scan files whose names contain "Dockerfile" or "Containerfile". After
+# Dependabot (or a manual edit) changes a FROM line below, run
+# `python3 scripts/quadlet-images.py` (or let the sync-quadlet-images workflow
+# commit the result on push to main) to update the matching quadlet files.
+# Do not build this file directly; it exists only as the Dependabot manifest.
+
+# quadlet: caddy.container
+FROM ghcr.io/markaltmann/home-lab/caddy:latest
+
+# quadlet: pocket-id.container
+FROM ghcr.io/pocket-id/pocket-id:v3.3.0@sha256:61e663242502fd0db1207219b3837ac08e6cfa3b82c5391b22852a5fd758aa75
+
+# quadlet: searxng.container
+FROM docker.io/searxng/searxng:2026.12.23-83df62b08@sha256:12a3ae4fb007c08a874606c05d9ba6d1a54e071c7dd1774c7929b3a4e53c8464
+
+# quadlet: whoami.container
+FROM docker.io/containous/whoami:latest

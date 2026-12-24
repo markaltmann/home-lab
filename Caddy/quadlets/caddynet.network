@@ -5,5 +5,7 @@ Description=Caddy Network for Podman Quadlet Containers
 Driver=bridge
 Subnet=172.19.0.0/16
 Gateway=172.19.0.1
+# Reserve 172.19.0.2-127 for static service IPs; dynamic allocations use .128+.
+IPRange=172.19.0.128/25
 NetworkName=caddynet
 Options=com.docker.network.bridge.name=caddynet0

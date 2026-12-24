@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+# homelab-update.sh — pull-based (GitOps) deployment for the quadlet stack.
+#
+# The repository's main branch is the desired state: quadlets reference images
+# pinned by digest (the custom Caddy image is pinned automatically by the
+# docker-image workflow; upstream images by Dependabot). This script runs on
+# the server, fetches main, pulls the exact pinned images, copies the managed
+# config files into place, and restarts only the services whose files changed.
+# If a service fails to come up healthy afterwards, the previously deployed
+# files are restored and the affected services restarted again (rollback).
+#
+# Managed (overwritten) on the server:
+#   Caddy/Caddyfile                   -> /etc/caddy/Caddyfile
+#   Caddy/sites/auth.conf, searxng.conf -> /etc/caddy/sites/
+#   Caddy/quadlets/caddy.container,
+#             pocket-id.container,
+#             searxng.container        -> /etc/containers/systemd/
+# Never touched: /etc/caddy/.env, /etc/pocket-id/, Podman secrets, UFW,
+# CrowdSec, sysctl (host-managed).
+#
+# Install (see README.md "Automated image updates & host deployment"):
+#   install -m 755 deploy/homelab-update.sh /usr/local/bin/homelab-update.sh
+#   install -m 644 deploy/homelab-update.service deploy/homelab-update.timer /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now homelab-update.timer
+#   systemctl start homelab-update.service   # initial run records current rev
+#
+# GHCR access: the custom Caddy image lives in a private GHCR package. Either
+# make the package public, or create a PAT with read:packages and run
+#   podman login --authfile /etc/containers/auth.json ghcr.io -u <user>
+# (chmod 600 /etc/containers/auth.json). This script picks the authfile up
+# automatically. Without access, the script fails BEFORE changing anything.
+
+set -euo pipefail
+
+REPO_URL="${REPO_URL:-https://github.com/markaltmann/home-lab.git}"
+CLONE_DIR="${CLONE_DIR:-/opt/homelab}"
+STATE_DIR="${STATE_DIR:-/etc/homelab}"
+ETC_CADDY_DIR="${ETC_CADDY_DIR:-/etc/caddy}"
+ETC_SYSTEMD_DIR="${ETC_SYSTEMD_DIR:-/etc/containers/systemd}"
+REV_FILE="$STATE_DIR/deployed-rev"
+BACKUP_ROOT="$STATE_DIR/backup"
+LOCK_FILE="$STATE_DIR/update.lock"
+KEEP_BACKUPS=5
+
+# Production services managed by this script (whoami/hello are smoke-test
+# examples and are deliberately not deployed).
+NETWORK_QUADLET="caddynet.network"
+CONTAINER_QUADLETS=(caddy.container pocket-id.container searxng.container)
+SITES=(auth.conf searxng.conf)
+
+# HTTP health checks after any restart ("<url> <expected status>").
+HEALTH_CHECKS=(
+  "https://auth.altmann.it/healthz 204"
+  "https://auth.altmann.it/ 200"
+  "https://searx.altmann.it/healthz 200"
+  "https://searx.altmann.it/ 200"
+)
+
+log() { printf '[homelab-update] %s\n' "$*"; }
+die() { log "ERROR: $*" >&2; exit 1; }
+
+http_code() {
+  curl -sS -o /dev/null --max-time 10 -w '%{http_code}' "$1" 2>/dev/null || echo 000
+}
+
+wait_http() { # url expected [tries]
+  local url=$1 want=$2 tries=${3:-12} i=0 got
+  while :; do
+    got=$(http_code "$url")
+    if [ "$got" = "$want" ]; then
+      log "health ok: $url -> $want"
+      return 0
+    fi
+    i=$((i + 1))
+    if [ "$i" -ge "$tries" ]; then
+      log "health check failed: $url (want $want, got $got)" >&2
+      return 1
+    fi
+    sleep 5
+  done
+}
+
+wait_active() { # unit [timeout_s]
+  local unit=$1 timeout=${2:-90} waited=0
+  while [ "$waited" -lt "$timeout" ]; do
+    if systemctl is-active --quiet "$unit"; then
+      log "active: $unit"
+      return 0
+    fi
+    sleep 2
+    waited=$((waited + 2))
+  done
+  systemctl --no-pager --lines=20 status "$unit" >&2 || true
+  return 1
+}
+
+install_managed() { # src dest backup_copy
+  local src=$1 dest=$2 bak=$3
+  if [ -e "$dest" ]; then
+    cp -a "$dest" "$bak"
+  else
+    printf '%s\n' "$dest" >> "$backup_dir/added.txt"
+  fi
+  install -m 644 "$src" "$dest"
+}
+
+restore_backup() { # backup_dir
+  local bdir=$1 f
+  [ -d "$bdir" ] || return 0
+  if [ -f "$bdir/added.txt" ]; then
+    while read -r f; do rm -f "$f"; done < "$bdir/added.txt"
+  fi
+  if [ -e "$bdir/Caddyfile" ]; then
+    install -m 644 "$bdir/Caddyfile" "$ETC_CADDY_DIR/Caddyfile"
+  fi
+  for f in "$bdir"/sites/*; do
+    [ -e "$f" ] && install -m 644 "$f" "$ETC_CADDY_DIR/sites/$(basename "$f")"
+  done
+  for f in "$bdir"/systemd/*; do
+    [ -e "$f" ] && install -m 644 "$f" "$ETC_SYSTEMD_DIR/$(basename "$f")"
+  done
+}
+
+podman_pull() { # image_ref
+  local ref=$1
+  if [ -f /etc/containers/auth.json ]; then
+    podman pull --authfile /etc/containers/auth.json "$ref" >/dev/null
+  else
+    podman pull "$ref" >/dev/null
+  fi
+}
+
+main() {
+  mkdir -p "$STATE_DIR" "$ETC_CADDY_DIR/sites" "$ETC_SYSTEMD_DIR" "$BACKUP_ROOT"
+  exec 9>"$LOCK_FILE"
+  flock -n 9 || { log 'another update run holds the lock; exiting'; exit 0; }
+
+  if [ ! -d "$CLONE_DIR/.git" ]; then
+    log "cloning $REPO_URL into $CLONE_DIR"
+    git clone -q "$REPO_URL" "$CLONE_DIR"
+  fi
+  git -C "$CLONE_DIR" fetch -q origin main
+  local target_rev
+  target_rev=$(git -C "$CLONE_DIR" rev-parse origin/main)
+  git -C "$CLONE_DIR" checkout -q --detach "$target_rev"
+
+  local deployed_rev=""
+  [ -f "$REV_FILE" ] && deployed_rev=$(<"$REV_FILE")
+  if [ "$deployed_rev" = "$target_rev" ]; then
+    log "already at $target_rev"
+    exit 0
+  fi
+  if [ -n "$deployed_rev" ]; then
+    log "updating $deployed_rev -> $target_rev"
+  else
+    log "first run (no recorded revision); reconciling with $target_rev"
+  fi
+
+  local repo_quadlets="$CLONE_DIR/Caddy/quadlets"
+
+  # Network changes are rare and a bridge cannot be re-created while containers
+  # are attached; require a manual step instead of half-applying it.
+  if ! cmp -s "$repo_quadlets/$NETWORK_QUADLET" "$ETC_SYSTEMD_DIR/$NETWORK_QUADLET"; then
+    die "$NETWORK_QUADLET changed on main ($target_rev). Redeploy manually: stop caddy/pocket-id/searxng, 'systemctl stop caddynet-network.service', install the new file, 'systemctl daemon-reload', then start network -> upstreams -> caddy."
+  fi
+
+  # 1. Pull every pinned image BEFORE touching any file (fail-safe).
+  local quadlet ref
+  for quadlet in "${CONTAINER_QUADLETS[@]}"; do
+    ref=$(awk -F= '$1=="Image"{print $2; exit}' "$repo_quadlets/$quadlet")
+    [ -n "$ref" ] || die "no Image= line in $quadlet"
+    log "pulling $ref"
+    if ! podman_pull "$ref"; then
+      log "image pull failed: $ref" >&2
+      case "$ref" in
+        ghcr.io/markaltmann/*)
+          log "hint: the GHCR package is private. Make it public (package settings) or run: podman login --authfile /etc/containers/auth.json ghcr.io -u <user> (PAT with read:packages)." >&2
+          ;;
+      esac
+      exit 1
+    fi
+  done
+
+  # 2. Backup current deployed files, then install the new ones.
+  # mktemp keeps the dir unique: two runs starting in the same second must
+  # never share a backup dir, or the later run's rollback could restore the
+  # earlier run's (older) files.
+  local backup_dir
+  backup_dir=$(mktemp -d "$BACKUP_ROOT/pre-${deployed_rev:-initial}-XXXXXXXX")
+  mkdir -p "$backup_dir/sites" "$backup_dir/systemd"
+
+  local changed=() f src dest unit
+  if ! cmp -s "$CLONE_DIR/Caddy/Caddyfile" "$ETC_CADDY_DIR/Caddyfile"; then
+    install_managed "$CLONE_DIR/Caddy/Caddyfile" "$ETC_CADDY_DIR/Caddyfile" "$backup_dir/Caddyfile"
+    changed+=(caddy.service)
+    log "changed: $ETC_CADDY_DIR/Caddyfile"
+  fi
+  for f in "${SITES[@]}"; do
+    dest="$ETC_CADDY_DIR/sites/$f"
+    if ! cmp -s "$CLONE_DIR/Caddy/sites/$f" "$dest"; then
+      install_managed "$CLONE_DIR/Caddy/sites/$f" "$dest" "$backup_dir/sites/$f"
+      changed+=(caddy.service)
+      log "changed: $dest"
+    fi
+  done
+  for quadlet in "${CONTAINER_QUADLETS[@]}"; do
+    dest="$ETC_SYSTEMD_DIR/$quadlet"
+    if ! cmp -s "$repo_quadlets/$quadlet" "$dest"; then
+      install_managed "$repo_quadlets/$quadlet" "$dest" "$backup_dir/systemd/$quadlet"
+      unit="${quadlet%.container}.service"
+      case " ${changed[*]} " in
+        *" $unit "*) ;;
+        *) changed+=("$unit") ;;
+      esac
+      log "changed: $dest"
+    fi
+  done
+
+  if [ "${#changed[@]}" -eq 0 ]; then
+    log "managed files unchanged; nothing to restart"
+    printf '%s\n' "$target_rev" > "$REV_FILE"
+    exit 0
+  fi
+
+  # Restart order: upstreams first, Caddy (the edge) last.
+  local ordered=()
+  for unit in pocket-id.service searxng.service caddy.service; do
+    case " ${changed[*]} " in
+      *" $unit "*) ordered+=("$unit") ;;
+    esac
+  done
+  log "restarting: ${ordered[*]}"
+
+  local failed=0
+  systemctl daemon-reload
+  for unit in "${ordered[@]}"; do
+    log "restarting $unit"
+    if ! systemctl restart "$unit"; then
+      log "$unit failed to restart" >&2
+      failed=1
+      break
+    fi
+  done
+
+  # 3. Verify services and endpoints; roll back on failure.
+  if [ "$failed" = 0 ]; then
+    for unit in "${ordered[@]}"; do
+      if ! wait_active "$unit"; then
+        log "$unit did not become active" >&2
+        failed=1
+        break
+      fi
+    done
+  fi
+  if [ "$failed" = 0 ]; then
+    local check
+    for check in "${HEALTH_CHECKS[@]}"; do
+      if ! wait_http $check; then
+        failed=1
+        break
+      fi
+    done
+  fi
+
+  if [ "$failed" = 1 ]; then
+    log "verification failed; rolling back to previous files" >&2
+    for unit in "${ordered[@]}"; do
+      systemctl stop "$unit" 2>/dev/null || true
+    done
+    restore_backup "$backup_dir"
+    systemctl daemon-reload
+    for unit in "${ordered[@]}"; do
+      systemctl restart "$unit" 2>/dev/null || true
+    done
+    die "deployment of $target_rev failed and was rolled back (previous files restored). Inspect: journalctl -u homelab-update.service -e and the service status above."
+  fi
+
+  printf '%s\n' "$target_rev" > "$REV_FILE"
+  log "deployed $target_rev successfully"
+
+  # 4. Prune old backups (keep newest $KEEP_BACKUPS by mtime, not by name).
+  (
+    cd "$BACKUP_ROOT"
+    ls -1dt */ 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -rf
+  )
+}
+
+main "$@"
