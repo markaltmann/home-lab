@@ -4,7 +4,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Container]
-Image=ghcr.io/markaltmann/home-lab/caddy:latest
+Image=ghcr.io/markaltmann/home-lab/caddy:latest@sha256:949be7a92461258120083d25fe497175b3ac6f6c0af3e32d44b62caaae676909
 ContainerName=caddy
 HostName=caddy
 PublishPort=80:80
