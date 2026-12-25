@@ -19,6 +19,7 @@ There is **no application source code** here; the “product” is the container
 - `scripts/quadlet-images.py` — syncs `Caddy/quadlets/Containerfile` with the `*.container` quadlets (`--check` verifies without writing, plain run syncs, `set <quadlet> <image-ref>` updates one entry).
 - `deploy/` — host-side GitOps updater: `homelab-update.sh` plus `homelab-update.service`/`homelab-update.timer` (poll `main`, pull pinned images, restart changed services, health-check, rollback on failure).
 - `refs.txt` — versions used for labeling/build metadata and as the change trigger for the image build workflow.
+- `TODO.md` — open manual admin tasks for the deployed services (backups, external client verification, optional subsystem review).
 - `.github/workflows/`
   - `docker-image.yml` — builds the multi-arch image when `refs.txt` or `Caddy/Dockerfile.caddy` changes; on `main` it pushes via `redhat-actions/push-to-registry`, records the digest, and commits the pinned `:latest@sha256:...` reference into `Caddy/quadlets/Containerfile` and `caddy.container`.
   - `trigger-image-build.yml` — scheduled workflow that checks upstream versions, updates `refs.txt`, and explicitly dispatches the image build (pushes made with `GITHUB_TOKEN` do not trigger other workflows).

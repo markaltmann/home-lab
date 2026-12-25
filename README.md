@@ -8,6 +8,7 @@ Quick links
 - Repository image: `ghcr.io/markaltmann/home-lab/caddy:latest` (quadlets pin it by digest; CI updates the pin after each build)
 - Build CI: `.github/workflows/docker-image.yml`
 - Version source: `refs.txt`
+- Open manual admin tasks: `TODO.md`
 
 Table of contents
 - Overview
