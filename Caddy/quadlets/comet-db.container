@@ -14,8 +14,9 @@ Secret=comet-db-password,type=mount,target=db_password,uid=70,gid=70,mode=0400
 # PostgreSQL 18 keeps versioned data under /var/lib/postgresql; :U chowns a fresh volume to postgres (70:70).
 Volume=comet_db_data:/var/lib/postgresql:U
 Network=caddynet.network
-# Static IP in the reserved range (.2 Caddy, .3 Pocket ID, .4 whoami, .5 SearXNG, .6 Invidious DB, .7 Companion, .8 Invidious).
+# Static IPs in the reserved range (.2 Caddy, .3 Pocket ID, .4 whoami, .5 SearXNG, .6 Invidious DB, .7 Companion, .8 Invidious).
 IP=172.19.0.9
+IP6=fd19:7e57:0:1::9
 # Static MAC keeps bridge ARP stable across container restarts.
 PodmanArgs=--mac-address=02:19:00:00:00:09
 # No PublishPort on purpose: Postgres is only reachable through caddynet.

@@ -8,8 +8,9 @@ Image=docker.io/containous/whoami:latest
 ContainerName=whoami
 HostName=whoami
 Network=caddynet.network
-# Static IP in the reserved range (.2 Caddy, .3 Pocket ID).
+# Static IPs in the reserved range (.2 Caddy, .3 Pocket ID).
 IP=172.19.0.4
+IP6=fd19:7e57:0:1::4
 # Static MAC keeps bridge ARP stable across container restarts.
 PodmanArgs=--mac-address=02:19:00:00:00:04
 ReadOnly=true

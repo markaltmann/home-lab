@@ -7,5 +7,12 @@ Subnet=172.19.0.0/16
 Gateway=172.19.0.1
 # Reserve 172.19.0.2-127 for static service IPs; dynamic allocations use .128+.
 IPRange=172.19.0.128/25
+# Private ULA IPv6 subnet for container egress (NAT66). The host-side
+# smart-ipv6-rotator rotates the public /64 source used for Google ranges.
+Subnet=fd19:7e57:0:1::/64
+Gateway=fd19:7e57:0:1::1
+# Reserve low addresses for static IP6 assignments; dynamic allocations start at ::8000.
+IPRange=fd19:7e57:0:1:8000::/65
+IPv6=true
 NetworkName=caddynet
 Options=com.docker.network.bridge.name=caddynet0

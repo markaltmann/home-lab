@@ -14,8 +14,9 @@ Secret=pocket-id-encryption-key,type=mount,target=encryption_key,uid=65532,gid=6
 Volume=pocket_id_data:/app/data
 Volume=pocket_id_cache:/app/cache
 Network=caddynet.network
-# Static IP keeps TRUST_PROXY and firewall rules deterministic (.2 is Caddy, .4 whoami).
+# Static IPs keep TRUST_PROXY and firewall rules deterministic (.2 is Caddy, .4 whoami).
 IP=172.19.0.3
+IP6=fd19:7e57:0:1::3
 # Static MAC keeps bridge ARP stable across container restarts.
 PodmanArgs=--mac-address=02:19:00:00:00:03
 # No PublishPort on purpose: Pocket ID is only reachable through Caddy.

@@ -37,6 +37,9 @@ hmac_key: "CHANGE_ME_HMAC_KEY"
 
 use_pubsub_feeds: true
 use_innertube_for_captions: true
+# Resolve YouTube/upstream names to IPv6 so egress uses the host's rotated
+# public IPv6 source addresses (see deploy/smart-ipv6-rotator.*).
+force_resolve: ipv6
 
 # Durable admin-tunable settings. The Invidious admin preferences page exposes
 # these controls, but its write to /invidious/config/config.yml cannot persist

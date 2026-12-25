@@ -16,8 +16,9 @@ Secret=comet-db-url,type=env,target=DATABASE_URL
 # :U chowns a fresh volume to the configured container user (65532:65532).
 Volume=comet_data:/app/data:U
 Network=caddynet.network
-# Static IP in the reserved range (.2 Caddy, .3 Pocket ID, .4 whoami, .5 SearXNG, .6 Invidious DB, .7 Companion, .8 Invidious).
+# Static IPs in the reserved range (.2 Caddy, .3 Pocket ID, .4 whoami, .5 SearXNG, .6 Invidious DB, .7 Companion, .8 Invidious).
 IP=172.19.0.10
+IP6=fd19:7e57:0:1::10
 # Static MAC keeps bridge ARP stable across container restarts.
 PodmanArgs=--mac-address=02:19:00:00:00:10
 # No PublishPort on purpose: Comet is only reachable through Caddy.

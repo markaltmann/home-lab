@@ -17,6 +17,7 @@ Volume=caddy_data:/data
 Volume=caddy_config:/config
 Network=caddynet.network
 IP=172.19.0.2
+IP6=fd19:7e57:0:1::2
 # Static MAC keeps bridge ARP stable across container restarts.
 PodmanArgs=--mac-address=02:19:00:00:00:02
 ReadOnly=true

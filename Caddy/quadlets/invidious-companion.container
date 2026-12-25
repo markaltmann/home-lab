@@ -12,8 +12,9 @@ Secret=invidious-companion-key,type=env,target=SERVER_SECRET_KEY
 # :U chowns a newly created named volume to appuser (10001:65533).
 Volume=invidious_companion_cache:/var/tmp/youtubei.js:U
 Network=caddynet.network
-# Static IP in the reserved range (.2 Caddy, .3 Pocket ID, .4 whoami, .5 SearXNG).
+# Static IPs in the reserved range (.2 Caddy, .3 Pocket ID, .4 whoami, .5 SearXNG).
 IP=172.19.0.7
+IP6=fd19:7e57:0:1::7
 # Static MAC keeps bridge ARP stable across container restarts.
 PodmanArgs=--mac-address=02:19:00:00:00:07
 # No PublishPort on purpose: public /companion/* traffic goes through Caddy.

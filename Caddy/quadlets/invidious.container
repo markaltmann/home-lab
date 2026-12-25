@@ -11,8 +11,9 @@ Environment=INVIDIOUS_CONFIG_FILE=/run/secrets/config.yml
 # Config file (DB password, HMAC key, companion key) comes from a Podman secret.
 Secret=invidious-config,type=mount,target=config.yml,uid=1000,gid=1000,mode=0400
 Network=caddynet.network
-# Static IP in the reserved range (.2 Caddy, .3 Pocket ID, .4 whoami, .5 SearXNG).
+# Static IPs in the reserved range (.2 Caddy, .3 Pocket ID, .4 whoami, .5 SearXNG).
 IP=172.19.0.8
+IP6=fd19:7e57:0:1::8
 # Static MAC keeps bridge ARP stable across container restarts.
 PodmanArgs=--mac-address=02:19:00:00:00:08
 # No PublishPort on purpose: Invidious is only reachable through Caddy.

@@ -1,0 +1,11 @@
+[Unit]
+Description=Rotate IPv6 source addresses for Google/YouTube twice daily
+
+[Timer]
+OnBootSec=1min
+OnCalendar=*-*-* 00,12:00:00 UTC
+RandomizedDelaySec=10min
+Unit=smart-ipv6-rotator.service
+
+[Install]
+WantedBy=timers.target

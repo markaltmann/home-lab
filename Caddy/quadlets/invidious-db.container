@@ -14,8 +14,9 @@ Secret=invidious-db-password,type=mount,target=db_password,uid=999,gid=999,mode=
 # :U chowns a newly created named volume to the postgres UID/GID.
 Volume=invidious_db_data:/var/lib/postgresql/data:U
 Network=caddynet.network
-# Static IP in the reserved range (.2 Caddy, .3 Pocket ID, .4 whoami, .5 SearXNG).
+# Static IPs in the reserved range (.2 Caddy, .3 Pocket ID, .4 whoami, .5 SearXNG).
 IP=172.19.0.6
+IP6=fd19:7e57:0:1::6
 # Static MAC keeps bridge ARP stable across container restarts.
 PodmanArgs=--mac-address=02:19:00:00:00:06
 # No PublishPort on purpose: Postgres is only reachable through caddynet.

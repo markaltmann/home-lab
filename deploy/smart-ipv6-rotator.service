@@ -1,0 +1,9 @@
+[Unit]
+Description=Rotate IPv6 source addresses for Google/YouTube IPv6 ranges
+Documentation=https://docs.invidious.io/ipv6-rotator/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/smart-ipv6-rotator/.venv/bin/python /opt/smart-ipv6-rotator/smart-ipv6-rotator.py run --cron --services=google --interface=eth0 --gateway=fe80::1 --ipv6range=2a01:4f8:c014:c23b::/64 --log-level=INFO
