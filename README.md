@@ -4,39 +4,82 @@ Personal homelab infrastructure, services configuration, and custom Caddy contai
 
 [![Scorecard supply-chain security](https://github.com/markaltmann/home-lab/actions/workflows/scorecard.yml/badge.svg)](https://github.com/markaltmann/home-lab/actions/workflows/scorecard.yml) [![Build Multi-Arch Caddy Image](https://github.com/markaltmann/home-lab/actions/workflows/docker-image.yml/badge.svg)](https://github.com/markaltmann/home-lab/actions/workflows/docker-image.yml)
 
-Quick links
+Quick links:
+
 - Repository image: `ghcr.io/markaltmann/home-lab/caddy:latest` (quadlets pin it by digest; CI updates the pin after each build)
 - Build CI: `.github/workflows/docker-image.yml`
 - Version source: `refs.txt`
 - Open manual admin tasks: `TODO.md`
 
-Table of contents
-- Overview
-- Quickstart (podman-compose)
-- Manual build & run (podman)
-- Configuration layout
-- Long-term / production (systemd quadlets)
-- IPv6 rotation for YouTube
-- Security notes & TODO
-- Troubleshooting
+## Table of contents
 
-Overview
+- [Overview](#overview)
+- [Services behind Caddy](#services-behind-caddy)
+- [Repository layout](#repository-layout)
+- [Local development](#local-development)
+  - [Quickstart (podman-compose)](#quickstart-podman-compose)
+  - [Manual build & run (podman)](#manual-build--run-podman)
+- [Configuration](#configuration)
+  - [Caddyfile layout](#caddyfile-layout)
+  - [Environment & secrets](#environment--secrets)
+- [Build & CI](#build--ci)
+- [Production deployment (systemd quadlets)](#production-deployment-systemd-quadlets)
+  - [Network topology (caddynet)](#network-topology-caddynet)
+  - [Quadlet inventory](#quadlet-inventory)
+  - [First-time deployment](#first-time-deployment)
+  - [Post-deployment notes](#post-deployment-notes)
+  - [CrowdSec integration](#crowdsec-integration)
+  - [Kernel settings for HTTP/3 (QUIC)](#kernel-settings-for-http3-quic)
+- [Verification checklist (fresh server, first bring-up)](#verification-checklist-fresh-server-first-bring-up)
+- [Automated image updates & host deployment (GitOps)](#automated-image-updates--host-deployment-gitops)
+- [IPv6 rotation for YouTube](#ipv6-rotation-for-youtube)
+- [Security notes](#security-notes)
+- [Troubleshooting](#troubleshooting)
+- [Contributing](#contributing)
+- [Useful links](#useful-links)
+
+## Overview
 
 This repository produces a custom `caddy` binary (via `xcaddy`) and packages it into a container image. It is intended as the reverse-proxy / TLS edge for a homelab of self-hosted services. There is no application source code here — the product is the container build, configuration, and CI that builds and publishes the image.
 
-What this repo contains (high level)
-- `Caddy/Dockerfile.caddy` — multi-stage build using `xcaddy` to compile Caddy with the selected modules.
-- `Caddy/Caddyfile` — global Caddy settings (ACME via INWX, CrowdSec provider) and `import sites/*`.
-- `Caddy/sites/` — per-site small Caddyfile fragments (example site files included).
-- `Caddy/quadlets/` — systemd quadlet units and templates for production (Caddy, network, Pocket ID, SearXNG, Invidious with PostgreSQL and Invidious Companion, Comet with PostgreSQL) plus the optional `whoami` smoke-test example.
-- `Caddy/podman-compose.yml` — local dev compose definition for quick testing.
-- `Caddy/.env.tmpl` — template for required environment variables (copy to `Caddy/.env` for local testing).
-- `refs.txt` — version references used by CI to label and build the image.
-- `Caddy/quadlets/Containerfile` — Dependabot-tracked manifest mirroring the quadlet image references (Dependabot's Docker ecosystem cannot parse Podman `*.container` files).
-- `scripts/quadlet-images.py` — keeps `Caddy/quadlets/Containerfile` and the `*.container` quadlets in sync.
-- `deploy/` — host-side GitOps updater (`homelab-update.sh` + systemd service/timer) that pulls pinned images and restarts changed services, plus host-side `smart-ipv6-rotator` service/timer for rotating Google/YouTube IPv6 egress.
+Architecture in one paragraph: Caddy is the only container with published ports (80/443/tcp, 443/udp). Every upstream service publishes no ports and joins the private dual-stack `caddynet` bridge network, so it is reachable only through Caddy — with automatic TLS via INWX DNS-01, CrowdSec bouncer at the edge, and admin/config endpoints restricted to trusted networks as defense in depth. Everything is digest-pinned and reconciled onto the server by a GitOps updater.
 
-Quickstart — podman-compose (fast local iteration)
+## Services behind Caddy
+
+| Hostname | Service | Upstream | Site fragment | Public access |
+|---|---|---|---|---|
+| `auth.altmann.it` | Pocket ID (OIDC SSO) | `pocket-id:1411` | `auth.conf` | Sign-in and OIDC endpoints; `/api/admin/*` and `/api/signup/setup` restricted to private ranges + home-admin IP allowlist |
+| `searx.altmann.it` | SearXNG metasearch | `searxng:8080` | `searxng.conf` | Public (CrowdSec) |
+| `yt.altmann.it` | Invidious + Invidious Companion | `invidious:3000`; `/companion/*` → `invidious-companion:8282` | `invidious.conf` | Public (CrowdSec) |
+| `comet.altmann.it` | Comet (Stremio add-on, Torznab) | `comet:8000` | `comet.conf` | `/health`, Stremio manifests, `/s/<token>/*`; `/admin*`, `/configure*`, `/<configure-link>/configure` restricted to private ranges + home-admin IP allowlist |
+
+`hello.conf` and `whoami.conf` are optional local smoke-test examples and are not deployed to production.
+
+Per-service details:
+
+- **Pocket ID** (`Caddy/sites/auth.conf` → `pocket-id:1411`): `/api/admin/*` and the initial admin setup API (`/api/signup/setup`) are restricted to private network ranges (LAN/VPN) plus an explicit home-admin IP allowlist, while sign-in and OIDC endpoints remain public. The admin UI and initial setup must therefore be completed from the LAN/VPN or an allowlisted IP. Caddy sends the real client IP in `X-Forwarded-For` and overwrites `X-Real-IP`, matching Pocket ID's `TRUST_PROXY=172.19.0.2,fd19:7e57:0:1::2` setting for the Caddy container.
+- **SearXNG** (`Caddy/sites/searxng.conf` → `searxng:8080`): runs the upstream SearXNG image (not a Chainguard/Docker hardened image; Docker Hardened Images only publishes a `searxng` package, not a container image), pinned by tag and digest and hardened at runtime via its quadlet.
+- **Invidious** (`Caddy/sites/invidious.conf` → `invidious:3000`, `/companion/*` → `invidious-companion:8282`): the app uses PostgreSQL (`invidious-db`), persists complementary data in named volumes, and reads its full runtime configuration (including secrets) from the Podman secret `invidious-config` mounted at `/run/secrets/config.yml`. `force_resolve: ipv6` is enabled so upstream YouTube requests use IPv6 and benefit from host-side IPv6 rotation. Administrator settings (`admins`, site toggles, default home/feed menu) are configured durably in `/etc/invidious/config.yml`; after editing, refresh the secret (`podman secret create --replace invidious-config /etc/invidious/config.yml`) and restart `invidious.service`, because the read-only container cannot persist admin-page writes to `config/config.yml`.
+- **Comet** (`Caddy/sites/comet.conf` → `comet:8000`): exposes the Stremio add-on and Torznab indexer API. Its admin and configuration routes (`/admin*`, `/configure*`, and `/<configure-link>/configure`) are restricted at Caddy to private network ranges (LAN/VPN) plus the explicit home-admin IP allowlist, in addition to their Comet passwords; `/health`, Stremio manifests, and `/s/<token>/*` API routes remain public. It uses PostgreSQL (`comet-db`), persists application data and database state in named volumes, and reads non-secret runtime settings from `/etc/comet/comet.env` plus secrets from the Podman secrets `comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, and `comet-public-api-token`.
+
+## Repository layout
+
+| Path | Purpose |
+|---|---|
+| `Caddy/Dockerfile.caddy` | Multi-stage build using `xcaddy` to compile Caddy with the selected modules. |
+| `Caddy/Caddyfile` | Global Caddy settings (ACME via INWX, CrowdSec provider) and `import sites/*`. |
+| `Caddy/sites/` | Per-site small Caddyfile fragments (example site files included). |
+| `Caddy/quadlets/` | Systemd quadlet units and templates for production (Caddy, network, Pocket ID, SearXNG, Invidious with PostgreSQL and Invidious Companion, Comet with PostgreSQL) plus the optional `whoami` smoke-test example. |
+| `Caddy/quadlets/Containerfile` | Dependabot-tracked manifest mirroring the quadlet image references (Dependabot's Docker ecosystem cannot parse Podman `*.container` files). |
+| `Caddy/podman-compose.yml` | Local dev compose definition for quick testing. |
+| `Caddy/.env.tmpl` | Template for required environment variables (copy to `Caddy/.env` for local testing). |
+| `refs.txt` | Version references used by CI to label and build the image. |
+| `scripts/quadlet-images.py` | Keeps `Caddy/quadlets/Containerfile` and the `*.container` quadlets in sync. |
+| `deploy/` | Host-side GitOps updater (`homelab-update.sh` + systemd service/timer) that pulls pinned images and restarts changed services, plus host-side `smart-ipv6-rotator` service/timer for rotating Google/YouTube IPv6 egress. |
+
+## Local development
+
+### Quickstart (podman-compose)
 
 1. Copy the env template and fill secrets locally (do not commit them):
 
@@ -64,7 +107,7 @@ sudo -- sh -c 'printf "127.0.0.1 whoami.altmann.it\n" >> /etc/hosts'
 curl -I https://whoami.altmann.it
 ```
 
-Manual build & run (podman)
+### Manual build & run (podman)
 
 Build the image locally:
 
@@ -84,25 +127,36 @@ podman run --rm \
   caddy-custom:local run --config /etc/caddy/Caddyfile --adapter caddyfile
 ```
 
-Configuration layout
+## Configuration
+
+### Caddyfile layout
 
 - The root `Caddy/Caddyfile` contains global settings (ACME via `acme_dns inwx`, and the `crowdsec` provider) and imports `Caddy/sites/*`.
-- Add one site fragment per host under `Caddy/sites/` (production: `auth.conf` for Pocket ID at `auth.altmann.it`, `searxng.conf` for `searx.altmann.it`, `invidious.conf` for `yt.altmann.it`, and `comet.conf` for `comet.altmann.it`; optional local smoke-test examples: `hello.conf`, `whoami.conf`).
+- Add one site fragment per host under `Caddy/sites/`.
 - CrowdSec is enabled by default (global provider + per-site `crowdsec` middleware lines in the examples). If you need to exclude a site from CrowdSec for testing you can remove the `crowdsec` line from that site's fragment.
 - TLS issuance is configured globally using the INWX DNS provider. Leave TLS implicit unless you require site-specific overrides.
-- Pocket ID (`Caddy/sites/auth.conf`) proxies `auth.altmann.it` to `pocket-id:1411`. It keeps `/api/admin/*` and the initial admin setup API (`/api/signup/setup`) restricted to private network ranges (LAN/VPN) plus an explicit home-admin IP allowlist, while sign-in and OIDC endpoints remain public. The admin UI and initial setup must therefore be completed from the LAN/VPN or an allowlisted IP. Caddy sends the real client IP in `X-Forwarded-For` and overwrites `X-Real-IP`, matching Pocket ID's `TRUST_PROXY=172.19.0.2,fd19:7e57:0:1::2` setting for the Caddy container.
-- SearXNG (`Caddy/sites/searxng.conf`) proxies `searx.altmann.it` to `searxng:8080` with CrowdSec and the standard security headers. It runs the upstream SearXNG image (not a Chainguard/Docker hardened image; Docker Hardened Images only publishes a `searxng` package, not a container image), pinned by tag and digest and hardened at runtime via its quadlet.
-- Invidious (`Caddy/sites/invidious.conf`) proxies `yt.altmann.it` to `invidious:3000` and routes `/companion/*` to `invidious-companion:8282` for direct video streams, with CrowdSec and the standard security headers. The app uses PostgreSQL (`invidious-db`), persists complementary data in named volumes, and reads its full runtime configuration (including secrets) from the Podman secret `invidious-config` mounted at `/run/secrets/config.yml`. `force_resolve: ipv6` is enabled so upstream YouTube requests use IPv6 and benefit from host-side IPv6 rotation. Administrator settings (`admins`, site toggles, default home/feed menu) are configured durably in `/etc/invidious/config.yml`; after editing, refresh the secret (`podman secret create --replace invidious-config /etc/invidious/config.yml`) and restart `invidious.service`, because the read-only container cannot persist admin-page writes to `config/config.yml`.
-- Comet (`Caddy/sites/comet.conf`) proxies `comet.altmann.it` to `comet:8000` with CrowdSec and the standard security headers, exposing the Stremio add-on and Torznab indexer API. Its admin and configuration routes (`/admin*`, `/configure*`, and `/<configure-link>/configure`) are restricted at Caddy to private network ranges (LAN/VPN) plus the explicit home-admin IP allowlist, in addition to their Comet passwords; `/health`, Stremio manifests, and `/s/<token>/*` API routes remain public. It uses PostgreSQL (`comet-db`), persists application data and database state in named volumes, and reads non-secret runtime settings from `/etc/comet/comet.env` plus secrets from the Podman secrets `comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, and `comet-public-api-token`.
 
-Environment / secrets
+### Environment & secrets
 
 - Use `Caddy/.env.tmpl` as the template. Copy to `Caddy/.env` and fill values locally. Do NOT commit `.env`.
-- Invidious secrets live only in Podman secrets: `invidious-db-password` (PostgreSQL password), `invidious-config` (full YAML config including database password, `hmac_key`, and companion key), and `invidious-companion-key` (exactly 16 alphanumeric characters, matching `invidious_companion_key` in the config). Use `Caddy/quadlets/invidious-config.yml.tmpl` as the template and never commit the filled-in copy.
-- Comet secrets live only in Podman secrets: `comet-db-password` (PostgreSQL password), `comet-db-url` (`comet:<password>@comet-db:5432/comet`), `comet-admin-password` (`/admin` login), `comet-configure-password` (`/configure` login), and `comet-public-api-token` (`/s/<token>/...` API prefix). Create secret files without a trailing newline. Non-secret Comet runtime settings live in the host-managed `/etc/comet/comet.env` created from `Caddy/quadlets/comet.env.tmpl`.
+- In production, secrets live only in Podman secrets:
+
+| Podman secret | Consumed by | Contents / notes |
+|---|---|---|
+| `pocket-id-encryption-key` | `pocket-id.container` | Encryption key; back it up — without it, encrypted Pocket ID data cannot be recovered |
+| `invidious-db-password` | `invidious-db.container` | PostgreSQL password (`POSTGRES_PASSWORD_FILE`) |
+| `invidious-config` | `invidious.container` | Full YAML config (database password, `hmac_key`, companion key); template `Caddy/quadlets/invidious-config.yml.tmpl` — never commit the filled-in copy |
+| `invidious-companion-key` | `invidious-companion.container` | `SERVER_SECRET_KEY`; exactly 16 alphanumeric characters, matching `invidious_companion_key` in the config |
+| `comet-db-password` | `comet-db.container` | PostgreSQL password (`POSTGRES_PASSWORD_FILE`) |
+| `comet-db-url` | `comet.container` | `comet:<password>@comet-db:5432/comet` |
+| `comet-admin-password` | `comet.container` | `/admin` login |
+| `comet-configure-password` | `comet.container` | `/configure` login |
+| `comet-public-api-token` | `comet.container` | `/s/<token>/...` API prefix |
+
+- Create secret files without a trailing newline. Non-secret runtime settings live in host-managed env files: `/etc/caddy/.env` (from `Caddy/quadlets/.env.tmpl`), `/etc/pocket-id/pocket-id.env` (from `Caddy/quadlets/pocket-id.env.tmpl`), and `/etc/comet/comet.env` (from `Caddy/quadlets/comet.env.tmpl`).
 - For local testing without real DNS/TLS you can temporarily add `tls internal` to a site fragment to use Caddy's internal CA.
 
-Build & CI
+## Build & CI
 
 - `refs.txt` is the source of truth for module/image versions used by the CI workflow.
 - `.github/workflows/docker-image.yml` parses `refs.txt`, builds the multi-arch image with Buildah (`linux/amd64` + `linux/arm64`), and — on `main` — pushes it to GHCR via `redhat-actions/push-to-registry`. It then commits the pinned reference `ghcr.io/markaltmann/home-lab/caddy:latest@sha256:<digest>` into `Caddy/quadlets/Containerfile` and `caddy.container`, so the deployed quadlet always runs an immutable, reviewable image.
@@ -110,25 +164,73 @@ Build & CI
 - Dependabot tracks GitHub Actions and the container images used by the quadlets. Because its Docker ecosystem cannot read Podman `*.container` files, it watches `Caddy/quadlets/Containerfile` instead; after a merge, `.github/workflows/sync-quadlet-images.yml` copies the new references into the real quadlets via `scripts/quadlet-images.py` (it also runs hourly, because merges made with `GITHUB_TOKEN` do not trigger push events). The custom Caddy image is excluded from Dependabot — the build workflow owns its digest pin.
 - The `Dockerfile.caddy` adds informative labels for provenance and included module versions.
 
-Long-term / production (systemd quadlets)
+## Production deployment (systemd quadlets)
 
-- For production, the recommended approach is to run containers as systemd-managed units (Podman quadlets) instead of `podman-compose`.
-- Ready-to-use quadlet files live in `Caddy/quadlets/`:
-  - `caddynet.network` — the dual-stack `caddynet` bridge network that Caddy and all upstream services join. IPv4 uses `172.19.0.0/16` (dynamic addresses `172.19.0.128/25`, leaving `172.19.0.2-127` for static service IPs); IPv6 uses the private ULA subnet `fd19:7e57:0:1::/64` with gateway `fd19:7e57:0:1::1` for container egress via NAT66 (dynamic addresses from `fd19:7e57:0:1:8000::/65`, leaving low addresses for static assignments `::2`–`::10`). The bridge interface is named `caddynet0` so UFW rules can target it deterministically.
-  - `caddy.container` — the Caddy container (uses the published GHCR image, mounts config from `/etc/caddy/`, persists `/data` and `/config` in named volumes `caddy_data`/`caddy_config`, and has static IP `172.19.0.2` on `caddynet`). Its `Image=` line is digest-pinned and updated automatically by the build workflow — do not hand-edit it; override via `Caddy/quadlets/Containerfile` and `scripts/quadlet-images.py`.
-  - `whoami.container` — optional smoke-test upstream example (not deployed in production). Joins `caddynet`, publishes no ports, and listens on container port 80 with only `CAP_NET_BIND_SERVICE` added; it is only reachable through the Caddy reverse proxy, so there is no way around TLS.
-  - `pocket-id.container` — Pocket ID v3.3.0 (pinned multi-arch digest) for `auth.altmann.it` (static IP `172.19.0.3`). Joins `caddynet`, publishes no ports, runs as UID/GID `65532` with a read-only rootfs and all capabilities dropped, persists `/app/data` and `/app/cache` in named volumes `pocket_id_data`/`pocket_id_cache`, and reads its encryption key from the Podman secret `pocket-id-encryption-key`. The image is distroless (no `/bin/sh`), so `HealthCmd=CMD /app/pocket-id healthcheck` uses Podman's exec-form healthcheck (`CMD-SHELL` would fail).
-  - `searxng.container` — SearXNG for `searx.altmann.it` (static IP `172.19.0.5`), upstream image pinned by version tag and digest. Joins `caddynet`, publishes no ports, runs as UID/GID `977` with a read-only rootfs and all capabilities dropped, persists `/etc/searxng` and `/var/cache/searxng` in named volumes `searxng_config`/`searxng_cache`, and checks `/healthz` with `wget`. On first start the image generates `/etc/searxng/settings.yml` with a random `secret_key` in `searxng_config`; back up that volume if you need to preserve the key.
-  - `invidious-db.container` — PostgreSQL 17 for Invidious (static IP `172.19.0.6`), pinned by multi-arch digest. Joins `caddynet`, publishes no ports, runs as UID/GID `999` with a read-only rootfs, all capabilities dropped, a writable tmpfs at `/run/postgresql` for the Unix socket, and persists `/var/lib/postgresql/data` in named volume `invidious_db_data` (`:U` chowns a fresh volume). Reads the database password from the Podman secret `invidious-db-password` via `POSTGRES_PASSWORD_FILE`, and checks `pg_isready`.
-  - `invidious-companion.container` — Invidious Companion (static IP `172.19.0.7`), upstream image pinned by version tag and multi-arch digest. Handles direct YouTube stream fetching under `/companion/*`. Joins `caddynet`, publishes no ports, runs as UID/GID `10001:65533` with a read-only rootfs and all capabilities dropped, persists `/var/tmp/youtubei.js` in named volume `invidious_companion_cache` (`:U`), injects the Podman secret `invidious-companion-key` as `SERVER_SECRET_KEY`, and checks `/healthz` with `/thc` (distroless image, exec-form `HealthCmd=CMD /thc`).
-  - `invidious.container` — Invidious for `yt.altmann.it` (static IP `172.19.0.8`), upstream arm64 image pinned by version tag and digest. Joins `caddynet`, publishes no ports, runs as UID/GID `1000` with a read-only rootfs and all capabilities dropped, mounts the Podman secret `invidious-config` at `/run/secrets/config.yml` (`INVIDIOUS_CONFIG_FILE`) containing the DB password, HMAC key, and companion key, and checks `/api/v1/stats` with `wget`. `check_tables: true` creates the schema on first start. `RuntimeMaxSec=1h` restarts it hourly as recommended upstream.
-  - `invidious-config.yml.tmpl` — template for the Invidious YAML config (`/etc/invidious/config.yml`), which is then stored in the Podman secret `invidious-config` (DB host `invidious-db`, domain `yt.altmann.it`, `https_only: true`, `external_port: 443`, `force_resolve: ipv6`, companion private/public URLs, `hmac_key`, and `invidious_companion_key`).
-  - `comet-db.container` — PostgreSQL 18 Alpine for Comet (static IP `172.19.0.9`), pinned by multi-arch digest. Joins `caddynet`, publishes no ports, runs as UID/GID `70` (the Alpine `postgres` user) with a read-only rootfs, all capabilities dropped, a writable tmpfs at `/run/postgresql` for the Unix socket, bounded PostgreSQL memory settings, and `comet_db_data:/var/lib/postgresql:U` for PostgreSQL 18's versioned data directory. Reads the database password from `comet-db-password` via `POSTGRES_PASSWORD_FILE`, and checks `pg_isready`.
-  - `comet.container` — Comet torrent/Torznab indexer for `comet.altmann.it` (static IP `172.19.0.10`), image pinned by tag and digest. Joins `caddynet`, publishes no ports, runs as UID/GID `65532` with a read-only rootfs and all capabilities dropped, persists `/app/data` in `comet_data` (`:U`), mounts a 64 MB writable tmpfs at `/tmp`, reads non-secret config from `/etc/comet/comet.env`, injects all Comet credentials from Podman secrets as environment variables, runs a single API/executor worker with optional heavy subsystems disabled initially, has `Memory=1g`, and checks `/health` with `python -m comet.healthcheck`.
-  - `comet.env.tmpl` — template for the non-secret Comet runtime env file (`/etc/comet/comet.env`): public base URL, PostgreSQL mode, single-worker limits, optional subsystems disabled, and the initial public torrent indexers.
-  - `.env.tmpl` — template for the Caddy secrets env file (`/etc/caddy/.env`).
-  - `pocket-id.env.tmpl` — template for the non-secret Pocket ID runtime env file (`/etc/pocket-id/pocket-id.env`): `APP_URL=https://auth.altmann.it`, `TRUST_PROXY=172.19.0.2,fd19:7e57:0:1::2` (only the Caddy proxy's static IPv4/IPv6 addresses), `ENCRYPTION_KEY_FILE=/run/secrets/encryption_key`, and outbound analytics/version/icon/MDS calls disabled.
-- Rootful Podman reads quadlet files from `/etc/containers/systemd/` (not `/etc/quadlet.d/`). Deployment on the server (as root):
+For production, the recommended approach is to run containers as systemd-managed units (Podman quadlets) instead of `podman-compose`.
+
+### Network topology (caddynet)
+
+`caddynet.network` is the dual-stack bridge network that Caddy and all upstream services join. The bridge interface is named `caddynet0` so UFW rules can target it deterministically.
+
+- IPv4 `172.19.0.0/16`: dynamic addresses from `172.19.0.128/25`, leaving `172.19.0.2-127` for static service IPs.
+- IPv6 private ULA `fd19:7e57:0:1::/64` with gateway `fd19:7e57:0:1::1`: container egress via NAT66; dynamic addresses from `fd19:7e57:0:1:8000::/65`, leaving low addresses for static assignments `::2`–`::10`.
+
+Static IP assignments (set in the `.container` files):
+
+| Service | IPv4 | IPv6 (ULA) |
+|---|---|---|
+| `caddy` | `172.19.0.2` | `fd19:7e57:0:1::2` |
+| `pocket-id` | `172.19.0.3` | `fd19:7e57:0:1::3` |
+| `whoami` (optional smoke test) | `172.19.0.4` | `fd19:7e57:0:1::4` |
+| `searxng` | `172.19.0.5` | `fd19:7e57:0:1::5` |
+| `invidious-db` | `172.19.0.6` | `fd19:7e57:0:1::6` |
+| `invidious-companion` | `172.19.0.7` | `fd19:7e57:0:1::7` |
+| `invidious` | `172.19.0.8` | `fd19:7e57:0:1::8` |
+| `comet-db` | `172.19.0.9` | `fd19:7e57:0:1::9` |
+| `comet` | `172.19.0.10` | `fd19:7e57:0:1::10` |
+
+The IPAM ranges above exclude these reserved addresses, so dynamically addressed containers cannot collide with them. Matching static MAC addresses (`PodmanArgs=--mac-address=...`) keep the bridge ARP table stable across container restarts (avoiding a brief 502 after Pocket ID restarts).
+
+### Quadlet inventory
+
+- **`caddy.container`** — the Caddy edge container:
+  - Uses the published GHCR image, mounts config from `/etc/caddy/`, persists `/data` and `/config` in named volumes `caddy_data`/`caddy_config`.
+  - Its `Image=` line is digest-pinned and updated automatically by the build workflow — do not hand-edit it; override via `Caddy/quadlets/Containerfile` and `scripts/quadlet-images.py`.
+- **`whoami.container`** — optional smoke-test upstream example (not deployed in production). Joins `caddynet`, publishes no ports, and listens on container port 80 with only `CAP_NET_BIND_SERVICE` added; it is only reachable through the Caddy reverse proxy, so there is no way around TLS.
+- **`pocket-id.container`** — Pocket ID v3.3.0 (pinned multi-arch digest):
+  - Runs as UID/GID `65532` with a read-only rootfs and all capabilities dropped; persists `/app/data` and `/app/cache` in named volumes `pocket_id_data`/`pocket_id_cache`.
+  - Reads its encryption key from the Podman secret `pocket-id-encryption-key`.
+  - The image is distroless (no `/bin/sh`), so the healthcheck uses Podman's exec-form `HealthCmd=CMD /app/pocket-id healthcheck` (`CMD-SHELL` would fail).
+- **`searxng.container`** — SearXNG, upstream image pinned by version tag and digest:
+  - Runs as UID/GID `977` with a read-only rootfs and all capabilities dropped; persists `/etc/searxng` and `/var/cache/searxng` in named volumes `searxng_config`/`searxng_cache`; checks `/healthz` with `wget`.
+  - On first start the image generates `/etc/searxng/settings.yml` with a random `secret_key` in `searxng_config`; back up that volume if you need to preserve the key.
+- **`invidious-db.container`** — PostgreSQL 17 (pinned multi-arch digest):
+  - Runs as UID/GID `999` with a read-only rootfs, all capabilities dropped, and a writable tmpfs at `/run/postgresql` for the Unix socket; persists `/var/lib/postgresql/data` in named volume `invidious_db_data` (`:U` chowns a fresh volume).
+  - Reads the database password from the Podman secret `invidious-db-password` via `POSTGRES_PASSWORD_FILE`; healthcheck is `pg_isready`.
+- **`invidious-companion.container`** — Invidious Companion (upstream image pinned by version tag and multi-arch digest):
+  - Handles direct YouTube stream fetching under `/companion/*`.
+  - Runs as UID/GID `10001:65533` with a read-only rootfs and all capabilities dropped; persists `/var/tmp/youtubei.js` in named volume `invidious_companion_cache` (`:U`).
+  - Gets the Podman secret `invidious-companion-key` injected as `SERVER_SECRET_KEY`; distroless image, so exec-form `HealthCmd=CMD /thc` checks `/healthz`.
+- **`invidious.container`** — Invidious, upstream arm64 image pinned by version tag and digest:
+  - Runs as UID/GID `1000` with a read-only rootfs and all capabilities dropped.
+  - Mounts the Podman secret `invidious-config` at `/run/secrets/config.yml` (`INVIDIOUS_CONFIG_FILE`) containing the DB password, HMAC key, and companion key.
+  - Checks `/api/v1/stats` with `wget`. `check_tables: true` creates the schema on first start. `RuntimeMaxSec=1h` restarts it hourly as recommended upstream.
+- **`invidious-config.yml.tmpl`** — template for the Invidious YAML config (`/etc/invidious/config.yml`), which is then stored in the Podman secret `invidious-config` (DB host `invidious-db`, domain `yt.altmann.it`, `https_only: true`, `external_port: 443`, `force_resolve: ipv6`, companion private/public URLs, `hmac_key`, and `invidious_companion_key`).
+- **`comet-db.container`** — PostgreSQL 18 Alpine (pinned multi-arch digest):
+  - Runs as UID/GID `70` (the Alpine `postgres` user) with a read-only rootfs, all capabilities dropped, a writable tmpfs at `/run/postgresql` for the Unix socket, and bounded PostgreSQL memory settings.
+  - `comet_db_data:/var/lib/postgresql:U` for PostgreSQL 18's versioned data directory.
+  - Reads the database password from the Podman secret `comet-db-password` via `POSTGRES_PASSWORD_FILE`; healthcheck is `pg_isready`.
+- **`comet.container`** — Comet torrent/Torznab indexer (image pinned by tag and digest):
+  - Runs as UID/GID `65532` with a read-only rootfs and all capabilities dropped; persists `/app/data` in `comet_data` (`:U`); mounts a 64 MB writable tmpfs at `/tmp`; `Memory=1g`.
+  - Reads non-secret config from `/etc/comet/comet.env` and injects all Comet credentials from Podman secrets as environment variables.
+  - Runs a single API/executor worker with optional heavy subsystems disabled initially; healthcheck is `python -m comet.healthcheck`.
+- **`comet.env.tmpl`** — template for the non-secret Comet runtime env file (`/etc/comet/comet.env`): public base URL, PostgreSQL mode, single-worker limits, optional subsystems disabled, and the initial public torrent indexers.
+- **`.env.tmpl`** — template for the Caddy secrets env file (`/etc/caddy/.env`).
+- **`pocket-id.env.tmpl`** — template for the non-secret Pocket ID runtime env file (`/etc/pocket-id/pocket-id.env`): `APP_URL=https://auth.altmann.it`, `TRUST_PROXY=172.19.0.2,fd19:7e57:0:1::2` (only the Caddy proxy's static IPv4/IPv6 addresses), `ENCRYPTION_KEY_FILE=/run/secrets/encryption_key`, and outbound analytics/version/icon/MDS calls disabled.
+
+### First-time deployment
+
+Rootful Podman reads quadlet files from `/etc/containers/systemd/` (not `/etc/quadlet.d/`). Deployment on the server (as root):
 
 ```sh
 # 1. Install config and quadlets
@@ -192,42 +294,63 @@ systemctl start caddynet-network.service pocket-id.service searxng.service \
 systemctl start caddy.service
 ```
 
-- Notes:
-  - Quadlet-generated services are transient units: `systemctl enable` is not supported for them. To start on boot, the `.container` files include `[Install] WantedBy=multi-user.target default.target`; the Podman generator applies this during `systemctl daemon-reload` and at boot. The generated network unit from `caddynet.network` is named `caddynet-network.service`, while `.container` files still reference it by filename as `Network=caddynet.network` (this must match `Network=<filename>` exactly, not the service name).
-  - Every upstream service that a site fragment reverse-proxies (e.g. `pocket-id:1411`, or the optional `whoami:80` smoke test) must join the same network (`Network=caddynet.network` in its own `.container` file) for DNS name resolution to work.
-  - Static IPs are assigned explicitly in the `.container` files on both stacks: Caddy `172.19.0.2`/`fd19:7e57:0:1::2`, Pocket ID `172.19.0.3`/`fd19:7e57:0:1::3`, SearXNG `172.19.0.5`/`fd19:7e57:0:1::5`, Invidious DB `172.19.0.6`/`fd19:7e57:0:1::6`, Invidious Companion `172.19.0.7`/`fd19:7e57:0:1::7`, Invidious `172.19.0.8`/`fd19:7e57:0:1::8`, Comet DB `172.19.0.9`/`fd19:7e57:0:1::9`, Comet `172.19.0.10`/`fd19:7e57:0:1::10` (the optional smoke-test `whoami` example uses `172.19.0.4`/`fd19:7e57:0:1::4`). The network IPAM ranges are `172.19.0.128/25` and `fd19:7e57:0:1:8000::/65` so dynamically addressed containers cannot collide with these reserved addresses. Matching static MAC addresses (`PodmanArgs=--mac-address=...`) keep the bridge ARP table stable across container restarts (avoiding a brief 502 after Pocket ID restarts).
-  - `Restart=always` in `[Service]` sets the systemd restart policy for quadlets (do not use `Restart=` inside `[Container]`; the generator rejects unsupported keys there).
-  - The Caddyfile reads variables (`{$INWX_USERNAME}` etc.) from the container environment, which comes from `EnvironmentFile=/etc/caddy/.env`. The `:Z` mount option on `/etc/caddy` bind mounts labels them for SELinux on startup.
-  - `TRUST_PROXY=172.19.0.2,fd19:7e57:0:1::2` in `/etc/pocket-id/pocket-id.env` must match Caddy's static `IP=`/`IP6=` in `caddy.container` so Pocket ID trusts only Caddy and still sees real client IPs for rate limiting and audit logs. If you change Caddy's IP, update both files.
-  - Back up the Podman secret (`podman secret inspect --showsecret pocket-id-encryption-key`) somewhere safe; without it the encrypted Pocket ID data cannot be recovered. Also back up the `searxng_config` volume if you need to preserve SearXNG's generated `settings.yml` / `secret_key`, the Invidious secrets (`invidious-db-password`, `invidious-config`, `invidious-companion-key`) plus the `invidious_db_data` volume, and the Comet secrets (`comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, `comet-public-api-token`) plus the `comet_db_data` and `comet_data` volumes. Do not put secrets in `.env`, Git, or shell history.
-  - To change Invidious config or rotate its secrets, edit the host-managed files/secrets, run `podman secret create --replace <name> <file>` for the changed secret(s), then `systemctl restart invidious.service` (or `invidious-companion.service`/`invidious-db.service` as applicable). `invidious_companion_key` must remain exactly 16 alphanumeric characters and match `SERVER_SECRET_KEY` from `invidious-companion-key`. Changing `invidious-db-password` on an existing database also requires updating the role inside PostgreSQL.
-  - To change Comet settings, edit `/etc/comet/comet.env` (non-secret) or replace the relevant Podman secret with `podman secret create --replace <name> <file>`, then `systemctl restart comet.service` (and `comet-db.service` if the database password changed). Changing `comet-db-password` on an existing database also requires updating the PostgreSQL role and recreating `comet-db-url` with the same password. Keep `FASTAPI_WORKERS=1` and `EXECUTOR_MAX_WORKERS=1` on this host; only enable the background scraper, DMM ingestion, CometNet, anime mapping, or debrid proxy after reviewing memory/CPU impact. Comet's read-only container cannot write config changes back to `/etc/comet/comet.env` or the secrets.
-  - Invidious upstream publishes the arm64 build under a separate `-arm64` tag on Quay (`2026.12.14-1ee5530-arm64`); that is why `invidious.container` pins that tag/digest. Invidious Companion and PostgreSQL use multi-arch digest pins. After any manual tag update in `Caddy/quadlets/Containerfile`, run `python3 scripts/quadlet-images.py` (or update the quadlet directly through the script) before committing.
-  - Complete the Pocket ID initial admin setup at `https://auth.altmann.it/signup/setup` from the LAN/VPN or an allowlisted home-admin IP (the current home IP is in `Caddy/sites/auth.conf`). Its API (`/api/signup/setup`) and the admin API (`/api/admin/*`) are intentionally blocked for non-allowlisted public client IPs; public users can still sign in and use OIDC apps. Update the allowlisted IP if your ISP changes it.
-  - When migrating from the old compose stack, stop/remove the compose containers and `caddy_caddynet` network first (it uses the same `172.19.0.0/16` subnet), then seed the `caddy_data`/`caddy_config` volumes from `Caddy/data`/`Caddy/config` to keep existing certificates.
-- CrowdSec integration (agent on host, bouncer in container):
-  - The CrowdSec agent/LAPI runs on the host by default on `127.0.0.1:8080`, which the container cannot reach. Change `api_server.listen_uri` to `0.0.0.0:8080` in `/etc/crowdsec/config.yaml` (or bind it to the bridge IP), then restrict access with UFW:
+### Post-deployment notes
+
+Quadlet behavior:
+
+- Quadlet-generated services are transient units: `systemctl enable` is not supported for them. To start on boot, the `.container` files include `[Install] WantedBy=multi-user.target default.target`; the Podman generator applies this during `systemctl daemon-reload` and at boot. The generated network unit from `caddynet.network` is named `caddynet-network.service`, while `.container` files still reference it by filename as `Network=caddynet.network` (this must match `Network=<filename>` exactly, not the service name).
+- Every upstream service that a site fragment reverse-proxies (e.g. `pocket-id:1411`, or the optional `whoami:80` smoke test) must join the same network (`Network=caddynet.network` in its own `.container` file) for DNS name resolution to work.
+- `Restart=always` in `[Service]` sets the systemd restart policy for quadlets (do not use `Restart=` inside `[Container]`; the generator rejects unsupported keys there).
+- The Caddyfile reads variables (`{$INWX_USERNAME}` etc.) from the container environment, which comes from `EnvironmentFile=/etc/caddy/.env`. The `:Z` mount option on `/etc/caddy` bind mounts labels them for SELinux on startup.
+- `TRUST_PROXY=172.19.0.2,fd19:7e57:0:1::2` in `/etc/pocket-id/pocket-id.env` must match Caddy's static `IP=`/`IP6=` in `caddy.container` so Pocket ID trusts only Caddy and still sees real client IPs for rate limiting and audit logs. If you change Caddy's IP, update both files.
+
+Backups:
+
+- Back up the Podman secrets (`podman secret inspect --showsecret <name>`) and their state volumes somewhere safe: the Pocket ID encryption key (without it the encrypted Pocket ID data cannot be recovered), the `searxng_config` volume (generated `settings.yml` / `secret_key`), the Invidious secrets (`invidious-db-password`, `invidious-config`, `invidious-companion-key`) plus the `invidious_db_data` volume, and the Comet secrets (`comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, `comet-public-api-token`) plus the `comet_db_data` and `comet_data` volumes. Do not put secrets in `.env`, Git, or shell history.
+
+Changing configuration / rotating secrets:
+
+- To change Invidious config or rotate its secrets, edit the host-managed files/secrets, run `podman secret create --replace <name> <file>` for the changed secret(s), then `systemctl restart invidious.service` (or `invidious-companion.service`/`invidious-db.service` as applicable). `invidious_companion_key` must remain exactly 16 alphanumeric characters and match `SERVER_SECRET_KEY` from `invidious-companion-key`. Changing `invidious-db-password` on an existing database also requires updating the role inside PostgreSQL.
+- To change Comet settings, edit `/etc/comet/comet.env` (non-secret) or replace the relevant Podman secret with `podman secret create --replace <name> <file>`, then `systemctl restart comet.service` (and `comet-db.service` if the database password changed). Changing `comet-db-password` on an existing database also requires updating the PostgreSQL role and recreating `comet-db-url` with the same password. Keep `FASTAPI_WORKERS=1` and `EXECUTOR_MAX_WORKERS=1` on this host; only enable the background scraper, DMM ingestion, CometNet, anime mapping, or debrid proxy after reviewing memory/CPU impact. Comet's read-only container cannot write config changes back to `/etc/comet/comet.env` or the secrets.
+
+Image tags:
+
+- Invidious upstream publishes the arm64 build under a separate `-arm64` tag on Quay (`2026.12.14-1ee5530-arm64`); that is why `invidious.container` pins that tag/digest. Invidious Companion and PostgreSQL use multi-arch digest pins. After any manual tag update in `Caddy/quadlets/Containerfile`, run `python3 scripts/quadlet-images.py` (or update the quadlet directly through the script) before committing.
+
+First admin setup:
+
+- Complete the Pocket ID initial admin setup at `https://auth.altmann.it/signup/setup` from the LAN/VPN or an allowlisted home-admin IP (the current home IP is in `Caddy/sites/auth.conf`). Its API (`/api/signup/setup`) and the admin API (`/api/admin/*`) are intentionally blocked for non-allowlisted public client IPs; public users can still sign in and use OIDC apps. Update the allowlisted IP if your ISP changes it.
+
+Migrating from the old compose stack:
+
+- Stop/remove the compose containers and `caddy_caddynet` network first (it uses the same `172.19.0.0/16` subnet), then seed the `caddy_data`/`caddy_config` volumes from `Caddy/data`/`Caddy/config` to keep existing certificates.
+
+### CrowdSec integration
+
+CrowdSec runs as agent on the host, bouncer in the container:
+
+- The CrowdSec agent/LAPI runs on the host by default on `127.0.0.1:8080`, which the container cannot reach. Change `api_server.listen_uri` to `0.0.0.0:8080` in `/etc/crowdsec/config.yaml` (or bind it to the bridge IP), then restrict access with UFW:
 
 ```sh
 ufw allow in on caddynet0 from 172.19.0.0/16 to any port 8080 proto tcp
 ```
 
-  - Security note: with `listen_uri: 0.0.0.0:8080` CrowdSec listens on a dual-stack wildcard (`*:8080`). Make sure the firewall default-denies inbound 8080 on **both** IPv4 and IPv6, allowing only loopback and the `caddynet` source subnet (UFW must have IPv6 enabled, or add equivalent `iptables`/`ip6tables` rules). Verify from an external host that port 8080 is unreachable.
+- Security note: with `listen_uri: 0.0.0.0:8080` CrowdSec listens on a dual-stack wildcard (`*:8080`). Make sure the firewall default-denies inbound 8080 on **both** IPv4 and IPv6, allowing only loopback and the `caddynet` source subnet (UFW must have IPv6 enabled, or add equivalent `iptables`/`ip6tables` rules). Verify from an external host that port 8080 is unreachable.
 
-  - Register the bouncer on the host and put the key in `/etc/caddy/.env`:
+- Register the bouncer on the host and put the key in `/etc/caddy/.env`:
 
 ```sh
 cscli bouncers add caddy
 ```
 
-  - Inside the container, the podman host is the bridge gateway `172.19.0.1`, so `CROWDSEC_API_URL=http://172.19.0.1:8080/`. (Alternative: `host.containers.internal`, which podman also maps to the gateway on a rootful bridge network.)
-  - Keep `enable_hard_fails` commented out while bringing this up so Caddy starts even when the LAPI isn't reachable yet; the bouncer then streams decisions every `ticker_interval` (60s by default) once connectivity works.
-  - Caddy writes structured JSON access logs to stdout (`access_log` snippet imported by every site fragment), which Podman forwards to journald. On the host, install the CrowdSec collections (`cscli collections install crowdsecurity/caddy crowdsecurity/http-dos crowdsecurity/http-extended-context crowdsecurity/linux-lpe`):
-    - `crowdsecurity/caddy` — `caddy-logs` parser plus `base-http-scenarios`/`http-cve` HTTP detections.
-    - `crowdsecurity/http-dos` — four HTTP L7 DoS scenarios (cache bypass, random URI, UA switching, invalid HTTP versions).
-    - `crowdsecurity/http-extended-context` — adds `target_fqdn` to HTTP alert context.
-    - `crowdsecurity/linux-lpe` — `pkexec`/segfault parsers plus CVE-2021-4034 and CVE-2023-4911.
-  - Add host acquisition drop-ins under `/etc/crowdsec/acquis.d/` and reload CrowdSec (`crowdsec -t && systemctl reload crowdsec`); the updater does not manage CrowdSec config:
+- Inside the container, the podman host is the bridge gateway `172.19.0.1`, so `CROWDSEC_API_URL=http://172.19.0.1:8080/`. (Alternative: `host.containers.internal`, which podman also maps to the gateway on a rootful bridge network.)
+- Keep `enable_hard_fails` commented out while bringing this up so Caddy starts even when the LAPI isn't reachable yet; the bouncer then streams decisions every `ticker_interval` (60s by default) once connectivity works.
+- Caddy writes structured JSON access logs to stdout (`access_log` snippet imported by every site fragment), which Podman forwards to journald. On the host, install the CrowdSec collections (`cscli collections install crowdsecurity/caddy crowdsecurity/http-dos crowdsecurity/http-extended-context crowdsecurity/linux-lpe`):
+  - `crowdsecurity/caddy` — `caddy-logs` parser plus `base-http-scenarios`/`http-cve` HTTP detections.
+  - `crowdsecurity/http-dos` — four HTTP L7 DoS scenarios (cache bypass, random URI, UA switching, invalid HTTP versions).
+  - `crowdsecurity/http-extended-context` — adds `target_fqdn` to HTTP alert context.
+  - `crowdsecurity/linux-lpe` — `pkexec`/segfault parsers plus CVE-2021-4034 and CVE-2023-4911.
+- Add host acquisition drop-ins under `/etc/crowdsec/acquis.d/` and reload CrowdSec (`crowdsec -t && systemctl reload crowdsec`); the updater does not manage CrowdSec config:
 
 ```yaml
 # /etc/crowdsec/acquis.d/caddy.yaml
@@ -256,41 +379,22 @@ labels:
   type: syslog
 ```
 
-  - Confirm `cscli metrics show acquisition` lists the journald sources with parsed lines and `cscli collections list` shows all four collections enabled.
-- QUIC UDP buffers (Caddy serves HTTP/3 on 443/udp; the kernel defaults are too small). Add to `/etc/sysctl.conf` on the host and reboot or `sysctl -p`:
+- Confirm `cscli metrics show acquisition` lists the journald sources with parsed lines and `cscli collections list` shows all four collections enabled.
+
+### Kernel settings for HTTP/3 (QUIC)
+
+Caddy serves HTTP/3 on 443/udp; the kernel defaults for the UDP buffers are too small. Add to `/etc/sysctl.conf` on the host and reboot or `sysctl -p`:
 
 ```sh
 net.core.rmem_max=2500000
 net.core.wmem_max=2500000
 ```
 
-### Verification checklist (fresh server, first bring-up)
+## Verification checklist (fresh server, first bring-up)
 
-Run these on the host, in order. Assumes only the quadlets above are deployed and the
-CrowdSec agent is already installed on the host (from the "Crowdsec für SSH etc." work).
+Run these on the host, in order. Assumes only the quadlets above are deployed and the CrowdSec agent is already installed on the host (from the "Crowdsec für SSH etc." work).
 
-1. Deploy and start, in dependency order (following the deployment block above):
-
-```sh
-install -d -m 755 /etc/caddy/sites /etc/pocket-id /etc/invidious /etc/comet /etc/containers/systemd
-install -m 644 Caddy/Caddyfile /etc/caddy/Caddyfile
-install -m 644 Caddy/sites/auth.conf Caddy/sites/searxng.conf Caddy/sites/invidious.conf Caddy/sites/comet.conf /etc/caddy/sites/   # production sites only
-install -m 600 Caddy/quadlets/.env.tmpl /etc/caddy/.env && vi /etc/caddy/.env
-install -m 644 Caddy/quadlets/pocket-id.env.tmpl /etc/pocket-id/pocket-id.env
-install -m 600 Caddy/quadlets/comet.env.tmpl /etc/comet/comet.env
-install -m 644 Caddy/quadlets/caddynet.network Caddy/quadlets/caddy.container \
-  Caddy/quadlets/pocket-id.container Caddy/quadlets/searxng.container \
-  Caddy/quadlets/invidious-db.container Caddy/quadlets/invidious-companion.container \
-  Caddy/quadlets/invidious.container Caddy/quadlets/comet-db.container \
-  Caddy/quadlets/comet.container /etc/containers/systemd/
-# Create the Pocket ID, Invidious, and Comet Podman secrets as shown in the deployment block.
-
-systemctl daemon-reload
-systemctl start caddynet-network.service pocket-id.service searxng.service \
-  invidious-db.service invidious-companion.service invidious.service \
-  comet-db.service comet.service
-systemctl start caddy.service
-```
+1. Deploy and start, in dependency order: follow [First-time deployment](#first-time-deployment) exactly (including filling in `/etc/caddy/.env` and creating the Pocket ID, Invidious, and Comet Podman secrets), then continue below.
 
 2. DNS at INWX: create A records `auth.altmann.it`, `searx.altmann.it`, `yt.altmann.it`, and `comet.altmann.it` (and any other production site hostnames) → `<server public IP>` (note that the wildcard `*.altmann.it` A record points elsewhere; explicit service A records override it). Under the
    global `acme_dns inwx` config, issuance uses the DNS-01 challenge, so TLS works
@@ -406,7 +510,7 @@ podman logs caddy --since 5m 2>&1 | grep -E 'crowdsec.*(started|decision store p
    - Caddy's admin endpoint is disabled in the Caddyfile (`admin off`), so `caddy crowdsec ping` / `caddy crowdsec check` (which call the local admin API on `localhost:2019`) are intentionally unavailable. Use `cscli bouncers list` and the live ban test below instead.
 
 10. End-to-end ban test (proves the bouncer actually blocks). Ban your own workstation IP
-   temporarily, expect an HTTP 403, then remove the decision (allow up to the ~60s ticker interval for removal to propagate):
+    temporarily, expect an HTTP 403, then remove the decision (allow up to the ~60s ticker interval for removal to propagate):
 
 ```sh
 cscli decisions add --ip <your-home-ip> -d 10m
@@ -415,9 +519,9 @@ cscli decisions remove --ip <your-home-ip>
 ```
 
 11. Optional LAPI hardening check after step 10 passes: from an outside network confirm
-   port 8080 is not reachable (`nc -zv <server-ip> 8080` should fail).
+    port 8080 is not reachable (`nc -zv <server-ip> 8080` should fail).
 
-Automated image updates & host deployment (GitOps)
+## Automated image updates & host deployment (GitOps)
 
 `main` is the desired state and is always fully digest-pinned; the server polls it and reconciles:
 
@@ -425,7 +529,7 @@ Automated image updates & host deployment (GitOps)
 2. Upstream Pocket ID / SearXNG / PostgreSQL / Invidious Companion / Comet images change → Dependabot opens a PR against `Caddy/quadlets/Containerfile`; after auto-merge, `sync-quadlet-images.yml` copies the new references into the `*.container` quadlets. Invidious's arm64 tag is updated manually in `Caddy/quadlets/Containerfile` when a new upstream build is needed, then synced with `scripts/quadlet-images.py`.
 3. On the server, `homelab-update.timer` runs `deploy/homelab-update.sh` every 30 minutes: fetch `main` → pull the exact pinned images (before touching any file) → copy managed files (`Caddyfile`, production site fragments, production quadlets) → restart only the services whose files changed (Invidious DB/companion/app and Comet DB/app order, other upstreams first, Caddy last) → verify (`systemctl is-active`, then the public health endpoints including `yt.altmann.it` and `comet.altmann.it`). If verification fails, the previous files are restored, the affected services are restarted again (rollback), and the run exits non-zero.
 
-Install the updater on the server (one time):
+### Installing the updater (one time)
 
 ```sh
 install -m 755 deploy/homelab-update.sh /usr/local/bin/homelab-update.sh
@@ -435,7 +539,7 @@ systemctl enable --now homelab-update.timer
 systemctl start homelab-update.service   # first run reconciles and records the current revision
 ```
 
-Day-to-day operations:
+### Day-to-day operations
 
 ```sh
 systemctl start homelab-update.service            # deploy now instead of waiting for the timer
@@ -444,7 +548,7 @@ cat /etc/homelab/deployed-rev                     # revision currently deployed
 ls /etc/homelab/backup/                           # previous file states (newest 5 kept) for manual rollback
 ```
 
-Notes:
+### Notes and limitations
 
 - Changes to `deploy/homelab-update.sh` itself are not self-applied: after a commit that changes the updater script, reinstall it on the server (`install -m 755 deploy/homelab-update.sh /usr/local/bin/homelab-update.sh`) before the next run. Changes to managed config files and quadlets are applied automatically.
 - The updater only manages `Caddyfile`, the production site fragments (`auth.conf`, `searxng.conf`, `invidious.conf`, `comet.conf`), and the production quadlets (`caddy.container`, `pocket-id.container`, `searxng.container`, `invidious-db.container`, `invidious-companion.container`, `invidious.container`, `comet-db.container`, `comet.container`, `caddynet.network`). It never touches `/etc/caddy/.env`, `/etc/pocket-id/`, `/etc/invidious/`, `/etc/comet/`, Podman secrets, UFW, CrowdSec, or sysctl settings. The `whoami`/`hello` smoke-test examples are deliberately not deployed.
@@ -453,11 +557,28 @@ Notes:
   `podman login --authfile /etc/containers/auth.json ghcr.io -u <user>` with a classic PAT that has `read:packages`, then `chmod 600 /etc/containers/auth.json`. Without access the updater fails before changing anything.
 - With Dependabot auto-merge enabled, image updates reach the server without human review; health checks plus rollback are the safety net. If you prefer reviewing image updates manually, restrict `dependabot-auto-merge.yml` (or remove the `docker` group from it).
 
-IPv6 rotation for YouTube
+## IPv6 rotation for YouTube
+
+### How it works
 
 The host has a routed public IPv6 `/64` (`2a01:4f8:c014:c23b::/64`). Invidious/Companion reach Google over IPv6 and the host-side [smart-ipv6-rotator](https://docs.invidious.io/ipv6-rotator/) adds a random preferred address from that `/64` plus policy routes for Google's IPv6 ranges, rotating it twice daily and at boot. `caddynet` is dual-stack; containers use private ULAs and NAT66. The rotator address must stay preferred (no `--not-preferred`): Netavark's IPv6 masquerade selects the interface's preferred address, so container and host egress use the rotated public IPv6 until the next rotation. `force_resolve: ipv6` is set in `/etc/invidious/config.yml`.
 
-On a fresh server (host-managed; not applied by `homelab-update.sh`):
+The timer uses `--cron` (skips the per-run reachability test) without `--not-preferred`. Keeping the random address preferred is required for Podman/Netavark IPv6 masquerading: its `masquerade` rule rewrites container egress to the interface's preferred address, so this also makes outbound container and host traffic use the rotated address until the next rotation. Check it with:
+
+```sh
+systemctl status smart-ipv6-rotator.timer smart-ipv6-rotator.service
+journalctl -u smart-ipv6-rotator.service -e
+ip -6 -o addr show dev eth0 scope global
+# Google ranges should have metric-1 routes via the rotator's random address:
+ip -6 route show dev eth0 | grep 'metric 1 '
+cat /tmp/smart-ipv6-rotator.json
+```
+
+The rotator only addresses YouTube's IP-based blocking; it does not replace fixes for Companion PO-token/SABR issues (currently `iv-org/invidious-companion#413`, with PRs #416/#417 still open).
+
+### Fresh-server setup
+
+Host-managed; not applied by `homelab-update.sh`:
 
 ```sh
 # 1. Install the pinned rotator and its Python dependencies in an isolated venv.
@@ -484,16 +605,9 @@ systemctl start smart-ipv6-rotator.timer
 
 For Invidious, add `force_resolve: ipv6` to `/etc/invidious/config.yml`, refresh the Podman secret (`podman secret create --replace invidious-config /etc/invidious/config.yml`), and restart `invidious.service`. Pocket ID must trust Caddy's static IPv6 address as well: set `TRUST_PROXY=172.19.0.2,fd19:7e57:0:1::2` in `/etc/pocket-id/pocket-id.env` (matching `Caddy/quadlets/pocket-id.env.tmpl`) and restart `pocket-id.service`.
 
-The timer uses `--cron` (skips the per-run reachability test) without `--not-preferred`. Keeping the random address preferred is required for Podman/Netavark IPv6 masquerading: its `masquerade` rule rewrites container egress to the interface's preferred address, so this also makes outbound container and host traffic use the rotated address until the next rotation. Check it with:
+`/tmp/smart-ipv6-rotator.json` and the random address/routes are recreated by the timer after reboot. To clean up manually: `/opt/smart-ipv6-rotator/.venv/bin/python /opt/smart-ipv6-rotator/smart-ipv6-rotator.py clean`.
 
-```sh
-systemctl status smart-ipv6-rotator.timer smart-ipv6-rotator.service
-journalctl -u smart-ipv6-rotator.service -e
-ip -6 -o addr show dev eth0 scope global
-# Google ranges should have metric-1 routes via the rotator's random address:
-ip -6 route show dev eth0 | grep 'metric 1 '
-cat /tmp/smart-ipv6-rotator.json
-```
+### Migrating caddynet to dual-stack
 
 To enable IPv6 on an existing single-stack `caddynet` (brief downtime; the updater refuses network changes), install the updated quadlets and Pocket ID env first, then stop all containers, remove and recreate the network, and start services in dependency order:
 
@@ -513,9 +627,7 @@ systemctl start pocket-id.service searxng.service invidious-db.service \
 systemctl start caddy.service
 ```
 
-`/tmp/smart-ipv6-rotator.json` and the random address/routes are recreated by the timer after reboot. To clean up manually: `/opt/smart-ipv6-rotator/.venv/bin/python /opt/smart-ipv6-rotator/smart-ipv6-rotator.py clean`. The rotator only addresses YouTube's IP-based blocking; it does not replace fixes for Companion PO-token/SABR issues (currently `iv-org/invidious-companion#413`, with PRs #416/#417 still open).
-
-Security notes & TODO
+## Security notes
 
 - DO NOT commit secrets. Keep `.env` local or use a secrets manager or Podman secrets. The Pocket ID encryption key lives only in the Podman secret `pocket-id-encryption-key`; back it up securely and never put it in `/etc/pocket-id/pocket-id.env` or Git. Invidious DB/config/companion secrets live only in Podman secrets (`invidious-db-password`, `invidious-config`, `invidious-companion-key`); `invidious_companion_key` must match the companion secret and be exactly 16 alphanumeric characters. Comet credentials live only in Podman secrets (`comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, `comet-public-api-token`); `/etc/comet/comet.env` contains only non-secret runtime configuration and is host-managed.
 - CrowdSec is used as the primary protective middleware by default for publicly available sites.
@@ -523,30 +635,47 @@ Security notes & TODO
 - Comet's admin and configuration routes (`/admin*`, `/configure*`, `/<configure-link>/configure`) are likewise restricted to private client ranges plus the explicit home-admin IP allowlist at Caddy (`Caddy/sites/comet.conf`), in addition to their passwords. Use LAN/VPN or an allowlisted IP for administration; keep public API and health routes reachable.
 - Admin/config endpoints of public-facing services must always be restricted to trusted networks as defense in depth, even when the upstream has password authentication. Keep the trusted-network matcher in sync with the home-admin IP allowlist and add VPN client ranges (including the planned Firezone VPN) when deployed.
 - TODO: Evaluate adding a WAF layer (Caddy + Coraza + OWASP ModSecurity Core Rule Set) as a complement/alternative to CrowdSec — run an engineering spike to evaluate false positives and operational cost.
+- Open operational tasks (backups, external client verification, subsystem review) are tracked in [TODO.md](TODO.md).
 
-Troubleshooting
+## Troubleshooting
+
+### Caddy & TLS
 
 - If Caddy fails to obtain certificates, ensure INWX credentials in `Caddy/.env` are correct and that the DNS provider supports the target zones.
 - Check container logs with `podman logs <container>` and inspect Caddy state under `/etc/caddy` or the `caddy_data`/`caddy_config` named volumes (`podman volume inspect`).
-- If Pocket ID returns an encryption-key error, verify the Podman secret exists (`podman secret ls`), that `/etc/pocket-id/pocket-id.env` still sets `ENCRYPTION_KEY_FILE=/run/secrets/encryption_key`, and that the key file has no trailing newline. Replacing the key on an existing database makes encrypted data unreadable.
+
+### Pocket ID
+
 - If Pocket ID's healthcheck fails with no output, verify the generated unit still passes `HealthCmd=CMD /app/pocket-id healthcheck` (exec form). The distroless image has no `/bin/sh`, so Podman's default `CMD-SHELL` form fails.
 - If Pocket ID administration or initial setup returns HTTP 403, connect from a private/LAN/VPN address or add your current public IP to the `remote_ip` allowlist in `Caddy/sites/auth.conf`, then restart Caddy. Caddy intentionally blocks `/api/admin/*` and `/api/signup/setup` from non-allowlisted public IPs.
+
+### SearXNG
+
 - If `https://searx.altmann.it/` returns 502 or times out, verify `searxng` is running and healthy (`podman ps`, `podman logs searxng`), that it is attached to `caddynet` with UID `977` and writable `searxng_config`/`searxng_cache` volumes, and that `/etc/caddy/sites/searxng.conf` proxies to `searxng:8080` (not `searx:8080`).
+
+### Invidious
+
 - If `https://yt.altmann.it/` returns 502/500 or video playback fails, verify all three Invidious services are healthy (`podman inspect invidious-db invidious-companion invidious --format '{{.Name}} {{.State.Health.Status}}'`), confirm `invidious-config` contains matching DB/companion secrets and the right `domain`/`public_url` and `force_resolve: ipv6`, check `podman logs invidious invidious-companion invidious-db`, and confirm `Caddy/sites/invidious.conf` is installed at `/etc/caddy/sites/invidious.conf`. If companion auth returns 401/403 for Invidious requests, ensure `invidious-companion-key` and `invidious_companion_key` are identical (16 alphanumeric chars). If the DB volume was created with wrong ownership, verify `podman volume inspect invidious_db_data` and that its mountpoint is owned by `999:999` (or recreate it via the `:U` mount). For IPv6 rotation, check `systemctl status smart-ipv6-rotator.timer`, `journalctl -u smart-ipv6-rotator.service -e`, the random address and Google metric-1 routes on `eth0`, and that containers received ULA IPv6 addresses (`podman inspect invidious-companion --format '{{range .NetworkSettings.Networks}}{{.GlobalIPv6Address}} {{end}}'`).
+
+### Comet
+
 - If `https://comet.altmann.it/` returns 502 or its healthcheck fails, verify `comet-db` and `comet` are healthy, `/etc/comet/comet.env` exists with mode `600`, and all five `comet-*` Podman secrets exist (`podman secret ls`). Check `podman logs comet comet-db`; database connection errors usually mean `comet-db-url` and `comet-db-password` do not match or PostgreSQL was initialized with a different password. The PostgreSQL 18 volume must be mounted at `/var/lib/postgresql` (not `.../data`) and run as UID/GID `70:70` for the Alpine image. The `comet` service runs as `65532:65532` with `/tmp` on tmpfs and `/app/data` from `comet_data`.
 - If Torznab requests to `comet.altmann.it` return 401/403, use the API prefix `/s/<token>/torznab/api` with the token from `comet-public-api-token`. If `/admin` or `/configure` returns 403 from Caddy, the client is outside the trusted networks: connect from LAN/VPN or add the current public IP to the `remote_ip` allowlist in `Caddy/sites/comet.conf`, then restart Caddy. Both routes additionally require their Comet secrets and are intentionally blocked for non-allowlisted public IPs. Admin/config endpoints must always be restricted to trusted networks, including the planned Firezone VPN ranges once available.
-- If `homelab-update.service` fails with an image pull error for `ghcr.io/markaltmann/home-lab/...`, the GHCR package is private and the server has no read credential — see the GHCR access note in the GitOps section above.
+
+### GitOps updater
+
+- If `homelab-update.service` fails with an image pull error for `ghcr.io/markaltmann/home-lab/...`, the GHCR package is private and the server has no read credential — see the GHCR access note in the [GitOps section](#automated-image-updates--host-deployment-gitops).
 - If a deployment was rolled back, the failure reason is in `journalctl -u homelab-update.service` (the lines before "rolling back"). The server keeps running the previous, still-pinned revision until you retry; fix the cause and run `systemctl start homelab-update.service`.
 
-Contributing
+## Contributing
 
 - If you change the modules built into the Caddy binary, update `Dockerfile.caddy` and `refs.txt` accordingly and ensure CI labels are updated.
 - Quadlet `Image=` lines are generated from `Caddy/quadlets/Containerfile` — run `python3 scripts/quadlet-images.py` after changing image references (CI does this automatically for its own digest pins and for Dependabot updates; `--check` verifies sync without writing).
 - Keep secrets out of the repo. Use `Caddy/.env.tmpl` for examples only.
 
-Useful links
+## Useful links
+
 - Caddy: https://caddyserver.com/
 - CrowdSec: https://crowdsec.net/
 - INWX provider docs: https://caddyserver.com/docs/modules/dns.providers.inwx
 - caddy-crowdsec-bouncer: https://github.com/hslatman/caddy-crowdsec-bouncer
-
