@@ -4,8 +4,7 @@ Open tasks that require host/external administration outside the GitOps updater.
 
 ## Caddy / Inbound IPv6
 
-- [ ] Verify IPv6 ingress for `auth.altmann.it`, `searx.altmann.it`, `yt.altmann.it`, and `comet.altmann.it` from an external IPv6-capable client (DNS AAAA propagation, TLS, CrowdSec, and admin `403` behavior for public IPv6).
-- [ ] Review whether the home-admin IPv6 address/prefix should be added to `Caddy/sites/auth.conf` and `Caddy/sites/comet.conf`; their explicit allowlist entries are currently IPv4-only (`92.209.236.202/32`), so public IPv6 admin access is blocked unless on LAN/VPN.
+- [ ] Verify admin access over IPv6 from the home network after deploying the home-admin IPv6 allowlist entry; update both allowlists if the home IPv4 or IPv6 address changes.
 
 ## SearXNG
 
