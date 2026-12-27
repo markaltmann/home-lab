@@ -1,0 +1,87 @@
+# WireGuard Portal (wg-portal) runtime configuration template.
+# Copy to /etc/wg-portal/config.yml on the host; never commit a filled copy.
+# Secrets are NOT stored in this file: wg-portal.container injects them as
+# environment variables from Podman secrets:
+#   WG_PORTAL_DATABASE_ENCRYPTION_PASSPHRASE <- wg-portal-encryption-passphrase
+#   WG_PORTAL_WEB_SESSION_SECRET             <- wg-portal-session-secret
+#   WG_PORTAL_WEB_CSRF_SECRET                <- wg-portal-csrf-secret
+#   WG_PORTAL_CORE_ADMIN_PASSWORD            <- wg-portal-admin-password
+#   WG_PORTAL_OIDC_CLIENT_SECRET             <- wg-portal-oidc-client-secret
+
+core:
+  # Initial local admin (temporary until Pocket ID OIDC admin access is verified).
+  admin_user: admin@wgportal.local
+  # Set to true after verifying OIDC login with a vpn-admins user.
+  disable_admin_user: false
+  import_existing: true
+  restore_state: true
+  create_default_peer_on_login: false
+  create_default_peer_on_user_creation: false
+  create_default_peer_on_interface_creation: false
+  self_provisioning_allowed: false
+  editable_keys: true
+
+backend:
+  default: local
+
+advanced:
+  log_level: info
+  log_json: false
+  # Defaults for the first server interface (wg0): 10.8.0.1/24 and fd10:8::1/64.
+  start_listen_port: 51820
+  start_cidr_v4: 10.8.0.0/24
+  start_cidr_v6: fd10:8::/64
+  use_ip_v6: true
+  api_admin_only: true
+  startup_timeout: 5m
+
+database:
+  type: sqlite
+  dsn: /app/data/sqlite.db
+
+statistics:
+  # Disable ICMP ping checks so the container needs only CAP_NET_ADMIN.
+  use_ping_checks: false
+  # Host networking: keep the Prometheus metrics listener off public interfaces.
+  listening_address: 127.0.0.1:8787
+
+auth:
+  webauthn:
+    enabled: false
+  min_password_length: 16
+  # Keep the local login form available during initial setup. Set to true
+  # once Pocket ID OIDC login and the vpn-admins mapping are verified.
+  hide_login_form: false
+  oidc:
+    - provider_name: pocket-id
+      display_name: Login with Pocket ID
+      base_url: https://auth.altmann.it
+      client_id: wg-portal
+      client_secret: "${WG_PORTAL_OIDC_CLIENT_SECRET}"
+      # wg-portal always adds "openid"; effective scopes are openid profile email groups.
+      extra_scopes:
+        - profile
+        - email
+        - groups
+      field_map:
+        user_groups: groups
+      allowed_user_groups:
+        - vpn-users
+        - vpn-admins
+      admin_mapping:
+        admin_group_regex: "^vpn-admins$"
+      registration_enabled: true
+      use_pkce: true
+      pkce_method: S256
+      logout_idp_session: true
+      log_user_info: false
+      log_sensitive_info: false
+
+web:
+  # Only reachable through Caddy on caddynet (gateway 172.19.0.1).
+  listening_address: 172.19.0.1:8888
+  external_url: https://vpn.altmann.it
+  site_title: Altmann VPN
+  site_company_name: Altmann Homelab
+  request_logging: false
+  expose_host_info: false

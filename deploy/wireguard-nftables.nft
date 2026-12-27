@@ -1,0 +1,19 @@
+#!/usr/sbin/nft -f
+# Host-managed NAT for WireGuard peers managed by wg-portal.
+# wg-portal does not manage iptables/nftables rules; this table masquerades
+# full-tunnel peer traffic from wg0 out eth0 on both IPv4 and IPv6.
+#
+# Install to /etc/wireguard/nftables.nft and load through
+# deploy/wireguard-nftables.service. Recreate the table on every load so the
+# file is idempotent.
+
+table inet wireguard {}
+delete table inet wireguard
+
+table inet wireguard {
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        ip saddr 10.8.0.0/24 oifname "eth0" masquerade
+        ip6 saddr fd10:8::/64 oifname "eth0" masquerade
+    }
+}

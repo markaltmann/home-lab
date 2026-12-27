@@ -28,6 +28,7 @@ Quick links:
   - [Quadlet inventory](#quadlet-inventory)
   - [First-time deployment](#first-time-deployment)
   - [Post-deployment notes](#post-deployment-notes)
+  - [WireGuard VPN (wg-portal)](#wireguard-vpn-wg-portal)
   - [CrowdSec integration](#crowdsec-integration)
   - [Kernel settings for HTTP/3 (QUIC)](#kernel-settings-for-http3-quic)
 - [Verification checklist (fresh server, first bring-up)](#verification-checklist-fresh-server-first-bring-up)
@@ -43,25 +44,27 @@ Quick links:
 
 This repository produces a custom `caddy` binary (via `xcaddy`) and packages it into a container image. It is intended as the reverse-proxy / TLS edge for a homelab of self-hosted services. There is no application source code here — the product is the container build, configuration, and CI that builds and publishes the image.
 
-Architecture in one paragraph: Caddy is the only container with published ports (80/443/tcp, 443/udp, on both IPv4 and IPv6). Every upstream service publishes no ports and joins the private dual-stack `caddynet` bridge network, so it is reachable only through Caddy — with automatic TLS via INWX DNS-01, CrowdSec bouncer at the edge, and admin/config endpoints restricted to trusted networks as defense in depth. Everything is digest-pinned and reconciled onto the server by a GitOps updater.
+Architecture in one paragraph: Caddy is the only container with published ports (80/443/tcp, 443/udp, on both IPv4 and IPv6). Every web upstream service publishes no ports and joins the private dual-stack `caddynet` bridge network, so it is reachable only through Caddy — with automatic TLS via INWX DNS-01, CrowdSec bouncer at the edge, and admin/config endpoints restricted to trusted networks as defense in depth. The WireGuard VPN portal (`wg-portal`) is the host-networking exception: it manages `wg0` directly and listens on UDP `51820` (allowed by the Hetzner Cloud Firewall on IPv4 and IPv6), while its web UI binds only to the `caddynet` gateway and is proxied through Caddy at `vpn.altmann.it` with trusted-network restrictions. Everything is digest-pinned and reconciled onto the server by a GitOps updater; secrets, firewall/NAT rules, and sysctl stay host-managed.
 
 ## Services behind Caddy
 
 | Hostname | Service | Upstream | Site fragment | Public access |
 |---|---|---|---|---|
-| `auth.altmann.it` | Pocket ID (OIDC SSO) | `pocket-id:1411` | `auth.conf` | Sign-in and OIDC endpoints; `/api/admin/*` and `/api/signup/setup` restricted to private ranges + home-admin IP allowlist |
+| `auth.altmann.it` | Pocket ID (OIDC SSO) | `pocket-id:1411` | `auth.conf` | Sign-in and OIDC endpoints; `/api/admin/*` and `/api/signup/setup` restricted to private ranges, WireGuard peer ranges, + home-admin IP allowlist |
 | `searx.altmann.it` | SearXNG metasearch | `searxng:8080` | `searxng.conf` | Public (CrowdSec) |
 | `yt.altmann.it` | Invidious + Invidious Companion | `invidious:3000`; `/companion/*` → `invidious-companion:8282` | `invidious.conf` | Public (CrowdSec) |
-| `comet.altmann.it` | Comet (Stremio add-on, Torznab) | `comet:8000` | `comet.conf` | `/health`, Stremio manifests, `/s/<token>/*`; `/admin*`, `/configure*`, `/<configure-link>/configure` restricted to private ranges + home-admin IP allowlist |
+| `comet.altmann.it` | Comet (Stremio add-on, Torznab) | `comet:8000` | `comet.conf` | `/health`, Stremio manifests, `/s/<token>/*`; `/admin*`, `/configure*`, `/<configure-link>/configure` restricted to private ranges, WireGuard peer ranges, + home-admin IP allowlist |
+| `vpn.altmann.it` | WireGuard Portal (`wg-portal`) | `172.19.0.1:8888` (host gateway) | `vpn.conf` | Entire portal restricted to private ranges, WireGuard peer ranges (`10.8.0.0/24`, `fd10:8::/64`), + home-admin IP allowlist |
 
 `hello.conf` and `whoami.conf` are optional local smoke-test examples and are not deployed to production.
 
 Per-service details:
 
-- **Pocket ID** (`Caddy/sites/auth.conf` → `pocket-id:1411`): `/api/admin/*` and the initial admin setup API (`/api/signup/setup`) are restricted to private network ranges (LAN/VPN) plus an explicit home-admin IP allowlist, while sign-in and OIDC endpoints remain public. The admin UI and initial setup must therefore be completed from the LAN/VPN or an allowlisted IP. Caddy sends the real client IP in `X-Forwarded-For` and overwrites `X-Real-IP`, matching Pocket ID's `TRUST_PROXY=172.19.0.2,fd19:7e57:0:1::2` setting for the Caddy container.
+- **Pocket ID** (`Caddy/sites/auth.conf` → `pocket-id:1411`): `/api/admin/*` and the initial admin setup API (`/api/signup/setup`) are restricted to private network ranges (LAN/VPN), WireGuard peer subnets (`10.8.0.0/24`, `fd10:8::/64`), plus an explicit home-admin IP allowlist, while sign-in and OIDC endpoints remain public. The admin UI and initial setup must therefore be completed from the LAN/VPN or an allowlisted IP. Caddy sends the real client IP in `X-Forwarded-For` and overwrites `X-Real-IP`, matching Pocket ID's `TRUST_PROXY=172.19.0.2,fd19:7e57:0:1::2` setting for the Caddy container.
 - **SearXNG** (`Caddy/sites/searxng.conf` → `searxng:8080`): runs the upstream SearXNG image (not a Chainguard/Docker hardened image; Docker Hardened Images only publishes a `searxng` package, not a container image), pinned by tag and digest and hardened at runtime via its quadlet.
 - **Invidious** (`Caddy/sites/invidious.conf` → `invidious:3000`, `/companion/*` → `invidious-companion:8282`): the app uses PostgreSQL (`invidious-db`), persists complementary data in named volumes, and reads its full runtime configuration (including secrets) from the Podman secret `invidious-config` mounted at `/run/secrets/config.yml`. `force_resolve: ipv6` is enabled so upstream YouTube requests use IPv6 and benefit from host-side IPv6 rotation. Administrator settings (`admins`, site toggles, default home/feed menu) are configured durably in `/etc/invidious/config.yml`; after editing, refresh the secret (`podman secret create --replace invidious-config /etc/invidious/config.yml`) and restart `invidious.service`, because the read-only container cannot persist admin-page writes to `config/config.yml`.
-- **Comet** (`Caddy/sites/comet.conf` → `comet:8000`): exposes the Stremio add-on and Torznab indexer API. Its admin and configuration routes (`/admin*`, `/configure*`, and `/<configure-link>/configure`) are restricted at Caddy to private network ranges (LAN/VPN) plus the explicit home-admin IP allowlist, in addition to their Comet passwords; `/health`, Stremio manifests, and `/s/<token>/*` API routes remain public. It uses PostgreSQL (`comet-db`), persists application data and database state in named volumes, and reads non-secret runtime settings from `/etc/comet/comet.env` plus secrets from the Podman secrets `comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, and `comet-public-api-token`.
+- **Comet** (`Caddy/sites/comet.conf` → `comet:8000`): exposes the Stremio add-on and Torznab indexer API. Its admin and configuration routes (`/admin*`, `/configure*`, and `/<configure-link>/configure`) are restricted at Caddy to private network ranges (LAN/VPN), WireGuard peer subnets (`10.8.0.0/24`, `fd10:8::/64`), plus the explicit home-admin IP allowlist, in addition to their Comet passwords; `/health`, Stremio manifests, and `/s/<token>/*` API routes remain public. It uses PostgreSQL (`comet-db`), persists application data and database state in named volumes, and reads non-secret runtime settings from `/etc/comet/comet.env` plus secrets from the Podman secrets `comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, and `comet-public-api-token`.
+- **WireGuard VPN** (`Caddy/sites/vpn.conf` → `172.19.0.1:8888`): `wg-portal` runs with host networking to manage the host's `wg0` interface directly (`10.8.0.1/24`, `fd10:8::1/64`) and serve WireGuard on UDP `51820`. Its UI binds only to the `caddynet` gateway `172.19.0.1:8888`, and the entire `vpn.altmann.it` site is restricted at Caddy to private ranges, WireGuard peer ranges (`10.8.0.0/24`, `fd10:8::/64`), and the home-admin IP allowlist. Authentication uses Pocket ID OIDC (`vpn-users`/`vpn-admins` groups); peers use full-tunnel `AllowedIPs = 0.0.0.0/0, ::/0` with host-side NAT masquerading for both peer subnets out `eth0`. Secrets live in Podman secrets and non-secret config in `/etc/wg-portal/config.yml` (template `Caddy/quadlets/wg-portal-config.yml.tmpl`). See [WireGuard VPN (wg-portal)](#wireguard-vpn-wg-portal).
 
 ## Repository layout
 
@@ -69,14 +72,14 @@ Per-service details:
 |---|---|
 | `Caddy/Dockerfile.caddy` | Multi-stage build using `xcaddy` to compile Caddy with the selected modules. |
 | `Caddy/Caddyfile` | Global Caddy settings (ACME via INWX, CrowdSec provider) and `import sites/*`. |
-| `Caddy/sites/` | Per-site small Caddyfile fragments (example site files included). |
-| `Caddy/quadlets/` | Systemd quadlet units and templates for production (Caddy, network, Pocket ID, SearXNG, Invidious with PostgreSQL and Invidious Companion, Comet with PostgreSQL) plus the optional `whoami` smoke-test example. |
+| `Caddy/sites/` | Per-site Caddyfile fragments (production: `auth.conf`, `searxng.conf`, `invidious.conf`, `comet.conf`, `vpn.conf`; examples: `whoami.conf`, `hello.conf`). |
+| `Caddy/quadlets/` | Systemd quadlet units and templates for production (Caddy, network, Pocket ID, SearXNG, Invidious with PostgreSQL and Invidious Companion, Comet with PostgreSQL, WireGuard Portal) plus the optional `whoami` smoke-test example. |
 | `Caddy/quadlets/Containerfile` | Dependabot-tracked manifest mirroring the quadlet image references (Dependabot's Docker ecosystem cannot parse Podman `*.container` files). |
 | `Caddy/podman-compose.yml` | Local dev compose definition for quick testing. |
 | `Caddy/.env.tmpl` | Template for required environment variables (copy to `Caddy/.env` for local testing). |
 | `refs.txt` | Version references used by CI to label and build the image. |
 | `scripts/quadlet-images.py` | Keeps `Caddy/quadlets/Containerfile` and the `*.container` quadlets in sync. |
-| `deploy/` | Host-side GitOps updater (`homelab-update.sh` + systemd service/timer) that pulls pinned images and restarts changed services, plus host-side `smart-ipv6-rotator` service/timer for rotating Google/YouTube IPv6 egress. |
+| `deploy/` | Host-side GitOps updater (`homelab-update.sh` + systemd service/timer) that pulls pinned images and restarts changed services, host-side `smart-ipv6-rotator` service/timer for rotating Google/YouTube IPv6 egress, and host-managed WireGuard NAT/sysctl templates (`wireguard-nftables.nft`, `wireguard-nftables.service`, `wireguard-sysctl.conf`). |
 
 ## Local development
 
@@ -153,8 +156,13 @@ podman run --rm \
 | `comet-admin-password` | `comet.container` | `/admin` login |
 | `comet-configure-password` | `comet.container` | `/configure` login |
 | `comet-public-api-token` | `comet.container` | `/s/<token>/...` API prefix |
+| `wg-portal-encryption-passphrase` | `wg-portal.container` | SQLite encryption passphrase; immutable once data is encrypted — back it up |
+| `wg-portal-session-secret` | `wg-portal.container` | Web session signing secret |
+| `wg-portal-csrf-secret` | `wg-portal.container` | CSRF signing secret |
+| `wg-portal-admin-password` | `wg-portal.container` | Temporary initial local admin password (`admin@wgportal.local`); disable local admin after OIDC verification |
+| `wg-portal-oidc-client-secret` | `wg-portal.container` | Pocket ID OIDC client secret for the `wg-portal` client |
 
-- Create secret files without a trailing newline. Non-secret runtime settings live in host-managed env files: `/etc/caddy/.env` (from `Caddy/quadlets/.env.tmpl`), `/etc/pocket-id/pocket-id.env` (from `Caddy/quadlets/pocket-id.env.tmpl`), and `/etc/comet/comet.env` (from `Caddy/quadlets/comet.env.tmpl`).
+- Create secret files without a trailing newline. Non-secret runtime settings live in host-managed files: `/etc/caddy/.env` (from `Caddy/quadlets/.env.tmpl`), `/etc/pocket-id/pocket-id.env` (from `Caddy/quadlets/pocket-id.env.tmpl`), `/etc/comet/comet.env` (from `Caddy/quadlets/comet.env.tmpl`), and `/etc/wg-portal/config.yml` (from `Caddy/quadlets/wg-portal-config.yml.tmpl`; contains no secret values).
 - For local testing without real DNS/TLS you can temporarily add `tls internal` to a site fragment to use Caddy's internal CA.
 
 ## Build & CI
@@ -192,6 +200,8 @@ Static IP assignments (set in the `.container` files):
 
 The IPAM ranges above exclude these reserved addresses, so dynamically addressed containers cannot collide with them. Matching static MAC addresses (`PodmanArgs=--mac-address=...`) keep the bridge ARP table stable across container restarts (avoiding a brief 502 after Pocket ID restarts).
 
+`wg-portal` is the deliberate exception: it uses `Network=host` (no `caddynet` container IP) to manage the host's `wg0` interface directly, binds its UI only to the bridge gateway `172.19.0.1:8888`, and serves WireGuard on host UDP `51820`.
+
 ### Quadlet inventory
 
 - **`caddy.container`** — the Caddy edge container:
@@ -227,6 +237,11 @@ The IPAM ranges above exclude these reserved addresses, so dynamically addressed
   - Reads non-secret config from `/etc/comet/comet.env` and injects all Comet credentials from Podman secrets as environment variables.
   - Runs a single API/executor worker with optional heavy subsystems disabled initially; healthcheck is `python -m comet.healthcheck`.
 - **`comet.env.tmpl`** — template for the non-secret Comet runtime env file (`/etc/comet/comet.env`): public base URL, PostgreSQL mode, single-worker limits, optional subsystems disabled, and the initial public torrent indexers.
+- **`wg-portal.container`** — WireGuard Portal v2.4.0 (pinned multi-arch digest), using host networking:
+  - Runs with `Network=host` and only `CAP_NET_ADMIN` to create/manage the host's `wg0` interface; no `PublishPort`. UDP `51820` is allowed by the Hetzner Cloud Firewall on IPv4 and IPv6, while the web UI binds only to `172.19.0.1:8888` and is proxied by Caddy at `vpn.altmann.it`.
+  - Persists SQLite state in named volume `wg_portal_data`; reads host-managed `/etc/wg-portal/config.yml` (from `Caddy/quadlets/wg-portal-config.yml.tmpl`, no secrets); injects all secrets as environment variables from Podman secrets.
+  - Read-only rootfs with tmpfs, no ping checks (so `CAP_NET_RAW` is not needed), Prometheus metrics listener bound to `127.0.0.1:8787`, and an HTTP healthcheck against the gateway UI.
+- **`wg-portal-config.yml.tmpl`** — non-secret template for `/etc/wg-portal/config.yml`: Pocket ID OIDC (`pocket-id`, callback `https://vpn.altmann.it/api/v0/auth/login/pocket-id/callback`, `vpn-users`/`vpn-admins` allowlist with `^vpn-admins$` admin mapping), gateway-bound UI, default interface CIDRs `10.8.0.0/24` and `fd10:8::/64`, loopback-bound metrics. Configure interface defaults/peers in the portal UI after first start.
 - **`.env.tmpl`** — template for the Caddy secrets env file (`/etc/caddy/.env`).
 - **`pocket-id.env.tmpl`** — template for the non-secret Pocket ID runtime env file (`/etc/pocket-id/pocket-id.env`): `APP_URL=https://auth.altmann.it`, `TRUST_PROXY=172.19.0.2,fd19:7e57:0:1::2` (only the Caddy proxy's static IPv4/IPv6 addresses), `ENCRYPTION_KEY_FILE=/run/secrets/encryption_key`, and outbound analytics/version/icon/MDS calls disabled.
 
@@ -237,16 +252,19 @@ Rootful Podman reads quadlet files from `/etc/containers/systemd/` (not `/etc/qu
 ```sh
 # 1. Install config and quadlets
 install -d -m 755 /etc/caddy /etc/caddy/sites /etc/pocket-id /etc/invidious /etc/comet /etc/containers/systemd
+install -d -m 700 /etc/wg-portal /etc/wireguard
 install -m 644 Caddy/Caddyfile /etc/caddy/Caddyfile
-install -m 644 Caddy/sites/auth.conf Caddy/sites/searxng.conf Caddy/sites/invidious.conf Caddy/sites/comet.conf /etc/caddy/sites/   # production sites only; skip smoke-test examples
+install -m 644 Caddy/sites/auth.conf Caddy/sites/searxng.conf Caddy/sites/invidious.conf Caddy/sites/comet.conf Caddy/sites/vpn.conf /etc/caddy/sites/   # production sites only; skip smoke-test examples
 install -m 600 Caddy/quadlets/.env.tmpl /etc/caddy/.env   # then fill in INWX_* and CROWDSEC_* values
 install -m 644 Caddy/quadlets/pocket-id.env.tmpl /etc/pocket-id/pocket-id.env
 install -m 600 Caddy/quadlets/comet.env.tmpl /etc/comet/comet.env
+install -m 600 Caddy/quadlets/wg-portal-config.yml.tmpl /etc/wg-portal/config.yml
 install -m 644 Caddy/quadlets/caddynet.network Caddy/quadlets/caddy.container \
   Caddy/quadlets/pocket-id.container Caddy/quadlets/searxng.container \
   Caddy/quadlets/invidious-db.container Caddy/quadlets/invidious-companion.container \
   Caddy/quadlets/invidious.container Caddy/quadlets/comet-db.container \
-  Caddy/quadlets/comet.container /etc/containers/systemd/
+  Caddy/quadlets/comet.container Caddy/quadlets/wg-portal.container \
+  /etc/containers/systemd/
 
 # 2. Store the Pocket ID encryption key as a Podman secret (never in .env or Git)
 umask 077
@@ -288,12 +306,41 @@ podman secret create --replace comet-public-api-token /tmp/comet-public-api-toke
 shred -u /tmp/comet-db-password /tmp/comet-db-url /tmp/comet-admin-password /tmp/comet-configure-password /tmp/comet-public-api-token
 unset COMET_DB_PW COMET_ADMIN_PW COMET_CONFIGURE_PW COMET_API_TOKEN
 
-# 3. Generate units and start (network -> upstreams -> Caddy)
+# 2d. Generate and store wg-portal secrets as Podman secrets (never in Git)
+umask 077
+WG_ENC_PASSPHRASE=$(openssl rand -hex 32)
+WG_SESSION_SECRET=$(openssl rand -hex 32)
+WG_CSRF_SECRET=$(openssl rand -hex 32)
+WG_ADMIN_PW=$(openssl rand -hex 16)
+WG_OIDC_SECRET=$(openssl rand -hex 32)   # replace after creating the Pocket ID client
+printf '%s' "$WG_ENC_PASSPHRASE" > /tmp/wg-portal-encryption-passphrase
+printf '%s' "$WG_SESSION_SECRET" > /tmp/wg-portal-session-secret
+printf '%s' "$WG_CSRF_SECRET" > /tmp/wg-portal-csrf-secret
+printf '%s' "$WG_ADMIN_PW" > /tmp/wg-portal-admin-password
+printf '%s' "$WG_OIDC_SECRET" > /tmp/wg-portal-oidc-client-secret
+podman secret create --replace wg-portal-encryption-passphrase /tmp/wg-portal-encryption-passphrase
+podman secret create --replace wg-portal-session-secret /tmp/wg-portal-session-secret
+podman secret create --replace wg-portal-csrf-secret /tmp/wg-portal-csrf-secret
+podman secret create --replace wg-portal-admin-password /tmp/wg-portal-admin-password
+podman secret create --replace wg-portal-oidc-client-secret /tmp/wg-portal-oidc-client-secret
+shred -u /tmp/wg-portal-encryption-passphrase /tmp/wg-portal-session-secret /tmp/wg-portal-csrf-secret /tmp/wg-portal-admin-password /tmp/wg-portal-oidc-client-secret
+unset WG_ENC_PASSPHRASE WG_SESSION_SECRET WG_CSRF_SECRET WG_ADMIN_PW WG_OIDC_SECRET
+
+# 2e. Host-managed WireGuard forwarding/NAT (not applied by homelab-update.sh)
+install -m 644 deploy/wireguard-nftables.nft /etc/wireguard/nftables.nft
+install -m 644 deploy/wireguard-nftables.service /etc/systemd/system/wireguard-nftables.service
+install -m 644 deploy/wireguard-sysctl.conf /etc/sysctl.d/90-wireguard.conf
+sysctl --system
+
+# 3. Generate units and start (network -> upstreams/Caddy -> wg-portal; wg-portal
+#    starts after Caddy because it fetches Pocket ID OIDC discovery at startup)
 systemctl daemon-reload
+systemctl enable --now wireguard-nftables.service
 systemctl start caddynet-network.service pocket-id.service searxng.service \
   invidious-db.service invidious-companion.service invidious.service \
   comet-db.service comet.service
 systemctl start caddy.service
+systemctl start wg-portal.service
 ```
 
 ### Post-deployment notes
@@ -308,12 +355,13 @@ Quadlet behavior:
 
 Backups:
 
-- Back up the Podman secrets (`podman secret inspect --showsecret <name>`) and their state volumes somewhere safe: the Pocket ID encryption key (without it the encrypted Pocket ID data cannot be recovered), the `searxng_config` volume (generated `settings.yml` / `secret_key`), the Invidious secrets (`invidious-db-password`, `invidious-config`, `invidious-companion-key`) plus the `invidious_db_data` volume, and the Comet secrets (`comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, `comet-public-api-token`) plus the `comet_db_data` and `comet_data` volumes. Do not put secrets in `.env`, Git, or shell history.
+- Back up the Podman secrets (`podman secret inspect --showsecret <name>`) and their state volumes somewhere safe: the Pocket ID encryption key (without it the encrypted Pocket ID data cannot be recovered), the `searxng_config` volume (generated `settings.yml` / `secret_key`), the Invidious secrets (`invidious-db-password`, `invidious-config`, `invidious-companion-key`) plus the `invidious_db_data` volume, the Comet secrets (`comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, `comet-public-api-token`) plus the `comet_db_data` and `comet_data` volumes, and the wg-portal secrets (`wg-portal-encryption-passphrase`, `wg-portal-session-secret`, `wg-portal-csrf-secret`, `wg-portal-admin-password`, `wg-portal-oidc-client-secret`) plus the `wg_portal_data` volume. The wg-portal encryption passphrase is immutable once keys are stored in SQLite; losing it makes the stored WireGuard keys unrecoverable. Do not put secrets in `.env`, Git, or shell history.
 
 Changing configuration / rotating secrets:
 
 - To change Invidious config or rotate its secrets, edit the host-managed files/secrets, run `podman secret create --replace <name> <file>` for the changed secret(s), then `systemctl restart invidious.service` (or `invidious-companion.service`/`invidious-db.service` as applicable). `invidious_companion_key` must remain exactly 16 alphanumeric characters and match `SERVER_SECRET_KEY` from `invidious-companion-key`. Changing `invidious-db-password` on an existing database also requires updating the role inside PostgreSQL.
 - To change Comet settings, edit `/etc/comet/comet.env` (non-secret) or replace the relevant Podman secret with `podman secret create --replace <name> <file>`, then `systemctl restart comet.service` (and `comet-db.service` if the database password changed). Changing `comet-db-password` on an existing database also requires updating the PostgreSQL role and recreating `comet-db-url` with the same password. Keep `FASTAPI_WORKERS=1` and `EXECUTOR_MAX_WORKERS=1` on this host; only enable the background scraper, DMM ingestion, CometNet, anime mapping, or debrid proxy after reviewing memory/CPU impact. Comet's read-only container cannot write config changes back to `/etc/comet/comet.env` or the secrets.
+- To change wg-portal settings, edit `/etc/wg-portal/config.yml` (non-secret) or replace a Podman secret with `podman secret create --replace <name> <file>`, then `systemctl restart wg-portal.service`. Never rotate `wg-portal-encryption-passphrase` after keys have been created in the database; it decrypts stored WireGuard keys. The WireGuard interfaces/peers themselves are managed in the portal UI and persisted in the `wg_portal_data` volume, not in `/etc/wireguard` (the host directory only holds the NAT rules).
 
 Image tags:
 
@@ -326,6 +374,41 @@ First admin setup:
 Migrating from the old compose stack:
 
 - Stop/remove the compose containers and `caddy_caddynet` network first (it uses the same `172.19.0.0/16` subnet), then seed the `caddy_data`/`caddy_config` volumes from `Caddy/data`/`Caddy/config` to keep existing certificates.
+
+### WireGuard VPN (wg-portal)
+
+`wg-portal` manages a host WireGuard server interface (`wg0`) for full-tunnel peers. It runs rootful with `Network=host` and only `CAP_NET_ADMIN`, serving WireGuard on UDP `51820` and binding its UI only to the `caddynet` gateway `172.19.0.1:8888`. Caddy exposes that UI at `https://vpn.altmann.it` and rejects every client outside private ranges, the peer subnets (`10.8.0.0/24`, `fd10:8::/64`), or the home-admin IP allowlist. Authentication is Pocket ID OIDC; the temporary local admin exists only for initial setup.
+
+Host-side NAT and forwarding are host-managed (not applied by `homelab-update.sh`):
+- `deploy/wireguard-sysctl.conf` (installed as `/etc/sysctl.d/90-wireguard.conf`) enables IPv4 and IPv6 forwarding.
+- `deploy/wireguard-nftables.nft` + `deploy/wireguard-nftables.service` masquerade `10.8.0.0/24` and `fd10:8::/64` out `eth0`. Verify with `sysctl net.ipv4.ip_forward net.ipv6.conf.all.forwarding` and `nft list table inet wireguard`.
+- The Hetzner Cloud Firewall already allows UDP `51820` on IPv4 and IPv6; no local firewall rule is needed for it. If a local firewall is ever added, keep inbound UDP `51820` open on both families and forward `wg0` → `eth0`.
+
+Initial portal setup (after starting `wg-portal.service` with the secrets from [First-time deployment](#first-time-deployment)):
+1. Open `https://vpn.altmann.it/app/` from the LAN, a trusted VPN, or the allowlisted home-admin IP and sign in as `admin@wgportal.local` with the password from `wg-portal-admin-password`.
+2. Create the server interface `wg0`: Mode `Server`, Backend `local`, Addresses `10.8.0.1/24` and `fd10:8::1/64`, Listen Port `51820` (the addresses and port are pre-filled by the `advanced.start_*` settings).
+3. On the interface's Peer Defaults tab set Endpoint `vpn.altmann.it:51820`, Networks `10.8.0.0/24` and `fd10:8::/64`, and Allowed IPs `0.0.0.0/0` plus `::/0` so generated client configs are full-tunnel. Optionally set DNS servers and Persistent Keepalive `25`. Save, then use “Apply Peer Defaults” if any peers already exist. New peers receive `10.8.0.2+` / `fd10:8::2+`.
+4. Confirm the interface is live on the host: `ip addr show wg0` shows both gateway addresses and `ss -lunp | grep 51820` shows `wg-portal` listening.
+
+Pocket ID OIDC setup:
+1. In Pocket ID administration, create user groups `vpn-users` and `vpn-admins` and add the admin account to `vpn-admins` (add regular VPN users to `vpn-users`). A user must belong to at least one of these groups for wg-portal to accept the login.
+2. Create an OIDC client named e.g. `WireGuard Portal` with custom client ID `wg-portal` (the client ID in the config template), callback URL `https://vpn.altmann.it/api/v0/auth/login/pocket-id/callback`, confidential client (not public), and PKCE enabled (wg-portal sends PKCE `S256`). Restrict sign-in to the groups `vpn-users` and `vpn-admins` — Pocket ID clients start group-restricted with no groups.
+3. Copy the generated client secret into the Podman secret and restart wg-portal (if you chose a different client ID, update `client_id` under `auth.oidc` in `/etc/wg-portal/config.yml` too):
+
+```sh
+umask 077
+printf '%s' '<client-secret>' > /tmp/wg-portal-oidc-client-secret
+podman secret create --replace wg-portal-oidc-client-secret /tmp/wg-portal-oidc-client-secret
+shred -u /tmp/wg-portal-oidc-client-secret
+systemctl restart wg-portal.service
+```
+
+4. Verify “Login with Pocket ID” works with a `vpn-admins` user and that the account has admin rights (can manage interfaces/peers). Only then disable local login: set `core.disable_admin_user: true` and `auth.hide_login_form: true` in `/etc/wg-portal/config.yml`, then `systemctl restart wg-portal.service`. To recover from a mistake, set both back to `false` and restart.
+
+Peer connectivity checks (from an external client using the downloaded wg-quick config):
+- `wg show` / `wg-quick up` handshake succeeds; `curl -4 https://vpn.altmann.it/app/` and `curl -6 https://vpn.altmann.it/app/` return `200` while connected (proves Caddy trusts the peer subnets).
+- `ping -4 10.8.0.1` and browsing over IPv4 work; `curl -4 https://ifconfig.me` shows the server IPv4. IPv6 egress works when the client has IPv6 and the server's stable/rotated IPv6 route is healthy.
+- Traffic from a client to a non-tunnel site is masqueraded on `eth0`; if it fails, inspect `nft list table inet wireguard`, forwarding sysctls, and `journalctl -u wg-portal`.
 
 ### CrowdSec integration
 
@@ -396,9 +479,9 @@ net.core.wmem_max=2500000
 
 Run these on the host, in order. Assumes only the quadlets above are deployed and the CrowdSec agent is already installed on the host (from the "Crowdsec für SSH etc." work).
 
-1. Deploy and start, in dependency order: follow [First-time deployment](#first-time-deployment) exactly (including filling in `/etc/caddy/.env` and creating the Pocket ID, Invidious, and Comet Podman secrets), then continue below.
+1. Deploy and start, in dependency order: follow [First-time deployment](#first-time-deployment) exactly (including filling in `/etc/caddy/.env` and creating the Pocket ID, Invidious, Comet, and wg-portal Podman secrets and WireGuard NAT/sysctl files), then continue below.
 
-2. DNS at INWX: create A and AAAA records for `auth.altmann.it`, `searx.altmann.it`, `yt.altmann.it`, and `comet.altmann.it` (and any other production site hostnames): A → `<server public IPv4>` and AAAA → the server's stable public IPv6 address (on this host `2a01:4f8:c014:c23b::1`). Do not use the `smart-ipv6-rotator` random address for AAAA. Note that the wildcard `*.altmann.it` A record points elsewhere; explicit service A records override it (there is no wildcard AAAA record). Under the
+2. DNS at INWX: create A and AAAA records for `auth.altmann.it`, `searx.altmann.it`, `yt.altmann.it`, `comet.altmann.it`, and `vpn.altmann.it` (and any other production site hostnames): A → `<server public IPv4>` and AAAA → the server's stable public IPv6 address (on this host `2a01:4f8:c014:c23b::1`). Do not use the `smart-ipv6-rotator` random address for AAAA. Note that the wildcard `*.altmann.it` A record points elsewhere; explicit service A records override it (there is no wildcard AAAA record). Under the
    global `acme_dns inwx` config, issuance uses the DNS-01 challenge, so TLS works
    **without** port 80 open; but port 80/443 must be open for serving traffic on both IPv4 and IPv6
    (`ufw allow 80/tcp && ufw allow 443/tcp && ufw allow 443/udp`, with IPv6 enabled, or equivalent
@@ -517,7 +600,26 @@ podman stats --no-stream   # initial Comet + PostgreSQL expected around 300-500 
    - First startup runs schema migrations and creates `/app/data` in `comet_data`; `comet_db_data` stores PostgreSQL 18's versioned data directory. Both volumes must be backed up together with the Comet secrets.
    - The initial configuration keeps `FASTAPI_WORKERS=1`, `EXECUTOR_MAX_WORKERS=1`, the background scraper/DMM/CometNet/debrid proxy disabled, and only the public Torrentio, Zilean, BitMagnet, and MediaFusion scrapers enabled. After a normal search/request, verify from Sonarr/Radarr/Prowlarr using the Torznab URL from the upstream integration guide.
 
-9. CrowdSec bouncer connectivity (container → host LAPI):
+9. WireGuard / wg-portal checks:
+
+```sh
+podman healthcheck run wg-portal
+podman inspect wg-portal --format 'health={{.State.Health.Status}} readonly={{.HostConfig.ReadonlyRootfs}} net={{.HostConfig.NetworkMode}} caps={{.HostConfig.CapAdd}} ports={{json .HostConfig.PortBindings}}'
+ss -lntp | grep '172.19.0.1:8888'   # UI bound only to the caddynet gateway
+ss -lunp | grep ':51820'            # wg-portal WireGuard on host UDP 51820 (after wg0 exists)
+sysctl net.ipv4.ip_forward net.ipv6.conf.all.forwarding
+nft list table inet wireguard
+# Loopback counts as a private client for Caddy's vpn.altmann.it allowlist:
+curl -sS -o /dev/null -w 'vpn app=%{http_code}\n' --resolve vpn.altmann.it:443:127.0.0.1 https://vpn.altmann.it/app/   # expect 200
+curl -sS -o /dev/null -w 'vpn root=%{http_code}\n' --resolve vpn.altmann.it:443:127.0.0.1 https://vpn.altmann.it/      # expect 301 -> /app
+# From any non-trusted public IP, https://vpn.altmann.it/ must return 403 from Caddy.
+podman secret ls   # includes the five wg-portal-* secrets
+```
+
+   - `wg-portal` uses host networking (`net=host`), has no published ports, runs read-only with only `CAP_NET_ADMIN`, and binds its UI to `172.19.0.1:8888` (not `0.0.0.0`). Its Prometheus listener stays on `127.0.0.1:8787`. The web UI is reachable only through Caddy at `vpn.altmann.it`, which returns 403 unless the client is in a private range, `10.8.0.0/24`/`fd10:8::/64`, or the home-admin IP allowlist.
+   - wg-portal state lives in the `wg_portal_data` volume and is encrypted with `wg-portal-encryption-passphrase`; back up both. Host NAT rules and forwarding sysctls are managed outside the GitOps updater. Confirm a WireGuard handshake and full-tunnel egress from an external client after creating `wg0` and a peer in the portal.
+
+10. CrowdSec bouncer connectivity (container → host LAPI):
 
 ```sh
 cscli bouncers list                  # active caddy row (caddy or caddy@<ip>): "Last pull" must advance (~60s ticker)
@@ -526,7 +628,7 @@ podman logs caddy --since 5m 2>&1 | grep -E 'crowdsec.*(started|decision store p
 
    - Caddy's admin endpoint is disabled in the Caddyfile (`admin off`), so `caddy crowdsec ping` / `caddy crowdsec check` (which call the local admin API on `localhost:2019`) are intentionally unavailable. Use `cscli bouncers list` and the live ban test below instead.
 
-10. End-to-end ban test (proves the bouncer actually blocks). Ban your own workstation IP
+11. End-to-end ban test (proves the bouncer actually blocks). Ban your own workstation IP
     temporarily, expect an HTTP 403, then remove the decision (allow up to the ~60s ticker interval for removal to propagate):
 
 ```sh
@@ -535,7 +637,7 @@ curl -I https://auth.altmann.it/    # expect HTTP 403 Forbidden
 cscli decisions remove --ip <your-home-ip>
 ```
 
-11. Optional LAPI hardening check after step 10 passes: from an outside network confirm
+12. Optional LAPI hardening check after step 11 passes: from an outside network confirm
     port 8080 is not reachable (`nc -zv <server-ip> 8080` should fail).
 
 ## Automated image updates & host deployment (GitOps)
@@ -543,8 +645,8 @@ cscli decisions remove --ip <your-home-ip>
 `main` is the desired state and is always fully digest-pinned; the server polls it and reconciles:
 
 1. Upstream Caddy or module versions change → `trigger-image-build.yml` updates `refs.txt` and dispatches `docker-image.yml`, which builds, pushes, and pins the new image digest in the quadlets.
-2. Upstream Pocket ID / SearXNG / PostgreSQL / Invidious Companion / Comet images change → Dependabot opens a PR against `Caddy/quadlets/Containerfile`; after auto-merge, `sync-quadlet-images.yml` copies the new references into the `*.container` quadlets. Invidious's arm64 tag is updated manually in `Caddy/quadlets/Containerfile` when a new upstream build is needed, then synced with `scripts/quadlet-images.py`.
-3. On the server, `homelab-update.timer` runs `deploy/homelab-update.sh` every 30 minutes: fetch `main` → pull the exact pinned images (before touching any file) → copy managed files (`Caddyfile`, production site fragments, production quadlets) → restart only the services whose files changed (Invidious DB/companion/app and Comet DB/app order, other upstreams first, Caddy last) → verify (`systemctl is-active`, then the public health endpoints including `yt.altmann.it` and `comet.altmann.it`). If verification fails, the previous files are restored, the affected services are restarted again (rollback), and the run exits non-zero.
+2. Upstream Pocket ID / SearXNG / PostgreSQL / Invidious Companion / Comet / wg-portal images change → Dependabot opens a PR against `Caddy/quadlets/Containerfile`; after auto-merge, `sync-quadlet-images.yml` copies the new references into the `*.container` quadlets. Invidious's arm64 tag is updated manually in `Caddy/quadlets/Containerfile` when a new upstream build is needed, then synced with `scripts/quadlet-images.py`.
+3. On the server, `homelab-update.timer` runs `deploy/homelab-update.sh` every 30 minutes: fetch `main` → pull the exact pinned images (before touching any file) → copy managed files (`Caddyfile`, production site fragments, production quadlets) → restart only the services whose files changed (Invidious DB/companion/app and Comet DB/app order, other upstreams first, Caddy then wg-portal last) → verify (`systemctl is-active`, then the public health endpoints including `yt.altmann.it`, `comet.altmann.it`, and `vpn.altmann.it`). If verification fails, the previous files are restored, the affected services are restarted again (rollback), and the run exits non-zero.
 
 ### Installing the updater (one time)
 
@@ -568,7 +670,7 @@ ls /etc/homelab/backup/                           # previous file states (newest
 ### Notes and limitations
 
 - Changes to `deploy/homelab-update.sh` itself are not self-applied: after a commit that changes the updater script, reinstall it on the server (`install -m 755 deploy/homelab-update.sh /usr/local/bin/homelab-update.sh`) before the next run. Changes to managed config files and quadlets are applied automatically.
-- The updater only manages `Caddyfile`, the production site fragments (`auth.conf`, `searxng.conf`, `invidious.conf`, `comet.conf`), and the production quadlets (`caddy.container`, `pocket-id.container`, `searxng.container`, `invidious-db.container`, `invidious-companion.container`, `invidious.container`, `comet-db.container`, `comet.container`, `caddynet.network`). It never touches `/etc/caddy/.env`, `/etc/pocket-id/`, `/etc/invidious/`, `/etc/comet/`, Podman secrets, UFW, CrowdSec, or sysctl settings. The `whoami`/`hello` smoke-test examples are deliberately not deployed.
+- The updater only manages `Caddyfile`, the production site fragments (`auth.conf`, `searxng.conf`, `invidious.conf`, `comet.conf`, `vpn.conf`), and the production quadlets (`caddy.container`, `pocket-id.container`, `searxng.container`, `invidious-db.container`, `invidious-companion.container`, `invidious.container`, `comet-db.container`, `comet.container`, `wg-portal.container`, `caddynet.network`). It never touches `/etc/caddy/.env`, `/etc/pocket-id/`, `/etc/invidious/`, `/etc/comet/`, `/etc/wg-portal/`, `/etc/wireguard/`, Podman secrets, the Hetzner Cloud Firewall or any host firewall/nftables rules, CrowdSec, or sysctl settings. The `whoami`/`hello` smoke-test examples are deliberately not deployed.
 - A change to `caddynet.network` is never applied automatically (a bridge cannot be re-created while containers are attached). The run fails loudly instead and prints the manual steps. After installing the updated `caddynet.network`, run `systemctl daemon-reload` and recreate the network so the updater can continue.
 - GHCR access: the custom Caddy package is currently **public**, so the server pulls it anonymously. If you change it to private, either restore public visibility or store a read credential on the server:
   `podman login --authfile /etc/containers/auth.json ghcr.io -u <user>` with a classic PAT that has `read:packages`, then `chmod 600 /etc/containers/auth.json`. Without access the updater fails before changing anything.
@@ -578,9 +680,9 @@ ls /etc/homelab/backup/                           # previous file states (newest
 
 Caddy publishes `80/tcp`, `443/tcp`, and `443/udp` on both IPv4 (`0.0.0.0`) and IPv6 (`[::]`) in `Caddy/quadlets/caddy.container`. Upstream containers remain reachable only on `caddynet` with no published ports; Caddy terminates TLS and proxies them.
 
-For every production hostname, INWX has both an A record (stable public IPv4) and an AAAA record pointing to the server's **stable** public IPv6 address from its routed `/64` (on this host `2a01:4f8:c014:c23b::1`). The production AAAA records are `auth.altmann.it`, `searx.altmann.it`, `yt.altmann.it`, and `comet.altmann.it` (TTL 300). Never point AAAA at the `smart-ipv6-rotator` random address: that address rotates for outbound YouTube egress and is not an inbound endpoint.
+For every production hostname, INWX has both an A record (stable public IPv4) and an AAAA record pointing to the server's **stable** public IPv6 address from its routed `/64` (on this host `2a01:4f8:c014:c23b::1`). The production AAAA records are `auth.altmann.it`, `searx.altmann.it`, `yt.altmann.it`, `comet.altmann.it`, and `vpn.altmann.it` (TTL 300). Never point AAAA at the `smart-ipv6-rotator` random address: that address rotates for outbound YouTube egress and is not an inbound endpoint.
 
-The host must allow inbound 80/tcp, 443/tcp, and 443/udp on both IPv4 and IPv6 (UFW with IPv6 enabled, or equivalent `ip6tables`/nftables rules). Caddy's `private_ranges` admin restrictions apply to IPv6 clients as well; the explicit home-admin allowlists in `Caddy/sites/auth.conf` and `Caddy/sites/comet.conf` include both the home IPv4 `/32` and home IPv6 `/128` entries. Update them if your ISP changes either address.
+The host must allow inbound 80/tcp, 443/tcp, and 443/udp for Caddy on both IPv4 and IPv6 (UFW with IPv6 enabled, or equivalent `ip6tables`/nftables rules), and inbound UDP `51820` on both IPv4 and IPv6 for the WireGuard tunnel (already allowed in the Hetzner Cloud Firewall). Caddy's `private_ranges` and explicit allowlist restrictions apply to IPv6 clients as well; the explicit home-admin allowlists in `Caddy/sites/auth.conf`, `Caddy/sites/comet.conf`, and `Caddy/sites/vpn.conf` include both the home IPv4 `/32` and home IPv6 `/128` entries, and the admin/VPN allowlists include the WireGuard peer subnets `10.8.0.0/24` and `fd10:8::/64`. Update the home entries if your ISP changes either address.
 
 ## IPv6 rotation for YouTube
 
@@ -656,11 +758,12 @@ systemctl start caddy.service
 
 ## Security notes
 
-- DO NOT commit secrets. Keep `.env` local or use a secrets manager or Podman secrets. The Pocket ID encryption key lives only in the Podman secret `pocket-id-encryption-key`; back it up securely and never put it in `/etc/pocket-id/pocket-id.env` or Git. Invidious DB/config/companion secrets live only in Podman secrets (`invidious-db-password`, `invidious-config`, `invidious-companion-key`); `invidious_companion_key` must match the companion secret and be exactly 16 alphanumeric characters. Comet credentials live only in Podman secrets (`comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, `comet-public-api-token`); `/etc/comet/comet.env` contains only non-secret runtime configuration and is host-managed.
+- DO NOT commit secrets. Keep `.env` local or use a secrets manager or Podman secrets. The Pocket ID encryption key lives only in the Podman secret `pocket-id-encryption-key`; back it up securely and never put it in `/etc/pocket-id/pocket-id.env` or Git. Invidious DB/config/companion secrets live only in Podman secrets (`invidious-db-password`, `invidious-config`, `invidious-companion-key`); `invidious_companion_key` must match the companion secret and be exactly 16 alphanumeric characters. Comet credentials live only in Podman secrets (`comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, `comet-public-api-token`); `/etc/comet/comet.env` contains only non-secret runtime configuration and is host-managed. wg-portal secrets live only in Podman secrets (`wg-portal-encryption-passphrase`, `wg-portal-session-secret`, `wg-portal-csrf-secret`, `wg-portal-admin-password`, `wg-portal-oidc-client-secret`); the host-managed `/etc/wg-portal/config.yml` contains no plaintext secrets and is rendered by wg-portal's environment substitution.
 - CrowdSec is used as the primary protective middleware by default for publicly available sites.
-- Pocket ID's admin and initial-setup APIs are restricted to private client ranges plus an explicit home-admin IP allowlist at Caddy (`Caddy/sites/auth.conf`); use LAN/VPN or an allowlisted IP for administration. The explicit allowlist includes both the home IPv4 `/32` and IPv6 `/128` entries.
-- Comet's admin and configuration routes (`/admin*`, `/configure*`, `/<configure-link>/configure`) are likewise restricted to private client ranges plus the explicit home-admin IP allowlist at Caddy (`Caddy/sites/comet.conf`), in addition to their passwords. Use LAN/VPN or an allowlisted IP for administration; keep public API and health routes reachable. The explicit allowlist includes both the home IPv4 `/32` and IPv6 `/128` entries.
-- Admin/config endpoints of public-facing services must always be restricted to trusted networks as defense in depth, even when the upstream has password authentication. Keep the trusted-network matcher in sync with the home-admin IP allowlist and add VPN client ranges (including the planned Firezone VPN) when deployed.
+- The entire WireGuard portal (`Caddy/sites/vpn.conf`) is restricted at Caddy to private ranges, the WireGuard peer subnets (`10.8.0.0/24`, `fd10:8::/64`), and the explicit home-admin IP allowlist; all other clients receive `403`. Pocket ID OIDC is the intended login after initial setup; disable the local admin and hide the local login form only after verifying OIDC admin access.
+- Pocket ID's admin and initial-setup APIs are restricted to private client ranges, WireGuard peer subnets, plus an explicit home-admin IP allowlist at Caddy (`Caddy/sites/auth.conf`); use LAN/VPN or an allowlisted IP for administration. The explicit allowlist includes both the home IPv4 `/32` and IPv6 `/128` entries.
+- Comet's admin and configuration routes (`/admin*`, `/configure*`, `/<configure-link>/configure`) are likewise restricted to private client ranges, WireGuard peer subnets, plus the explicit home-admin IP allowlist at Caddy (`Caddy/sites/comet.conf`), in addition to their passwords. Use LAN/VPN or an allowlisted IP for administration; keep public API and health routes reachable. The explicit allowlist includes both the home IPv4 `/32` and IPv6 `/128` entries.
+- Admin/config endpoints of public-facing services must always be restricted to trusted networks as defense in depth, even when the upstream has password authentication. Keep the trusted-network matcher in sync with the home-admin IP allowlist and the WireGuard peer subnets (`10.8.0.0/24`, `fd10:8::/64`). If another VPN is added later, include its client range in the allowlists too.
 - TODO: Evaluate adding a WAF layer (Caddy + Coraza + OWASP ModSecurity Core Rule Set) as a complement/alternative to CrowdSec — run an engineering spike to evaluate false positives and operational cost.
 - Open operational tasks (backups, external client verification, subsystem review) are tracked in [TODO.md](TODO.md).
 
@@ -688,6 +791,13 @@ systemctl start caddy.service
 
 - If `https://comet.altmann.it/` returns 502 or its healthcheck fails, verify `comet-db` and `comet` are healthy, `/etc/comet/comet.env` exists with mode `600`, and all five `comet-*` Podman secrets exist (`podman secret ls`). Check `podman logs comet comet-db`; database connection errors usually mean `comet-db-url` and `comet-db-password` do not match or PostgreSQL was initialized with a different password. The PostgreSQL 18 volume must be mounted at `/var/lib/postgresql` (not `.../data`) and run as UID/GID `70:70` for the Alpine image. The `comet` service runs as `65532:65532` with `/tmp` on tmpfs and `/app/data` from `comet_data`.
 - If Torznab requests to `comet.altmann.it` return 401/403, use the API prefix `/s/<token>/torznab/api` with the token from `comet-public-api-token`. If `/admin` or `/configure` returns 403 from Caddy, the client is outside the trusted networks: connect from LAN/VPN or add the current public IP to the `remote_ip` allowlist in `Caddy/sites/comet.conf`, then restart Caddy. Both routes additionally require their Comet secrets and are intentionally blocked for non-allowlisted public IPs. Admin/config endpoints must always be restricted to trusted networks, including the planned Firezone VPN ranges once available.
+
+### WireGuard / wg-portal
+
+- If `https://vpn.altmann.it/` returns 502, verify `caddy` and `wg-portal` are running and healthy, `ss -lntp | grep 172.19.0.1:8888` shows wg-portal bound to the `caddynet` gateway (not `0.0.0.0`), and `/etc/wg-portal/config.yml` exists with mode `600`. Check `podman logs wg-portal` for config/OIDC errors.
+- If `vpn.altmann.it` returns 403 from Caddy, the client is outside private ranges and the WireGuard peer subnets and not on the home-admin allowlist; connect from the LAN, through an established tunnel, or update the home IP entries in `Caddy/sites/vpn.conf` and restart Caddy.
+- If wg-portal starts but OIDC login fails, verify the Pocket ID client ID is `wg-portal` (or matches `auth.oidc[0].client_id`), the callback URL is exactly `https://vpn.altmann.it/api/v0/auth/login/pocket-id/callback`, the `wg-portal-oidc-client-secret` secret matches the Pocket ID client secret, and the user belongs to `vpn-users` or `vpn-admins` with those groups allowed on the Pocket ID client. wg-portal fetches OIDC discovery from `auth.altmann.it` at startup; it needs TLS/Caddy/Pocket ID reachable and will retry via `Restart=always`.
+- If WireGuard handshakes work but internet traffic does not, check `sysctl net.ipv4.ip_forward net.ipv6.conf.all.forwarding` (both must be `1`), `nft list table inet wireguard` (masquerade rules for `10.8.0.0/24` and `fd10:8::/64` out `eth0`), and `journalctl -u wireguard-nftables.service wg-portal`. Also confirm the client's AllowedIPs is `0.0.0.0/0, ::/0` and the portal interface `wg0` is bound to UDP `51820` on both families. The host directory `/etc/wireguard` holds only the generated/installed NAT script and rules; peers/interfaces live in the `wg_portal_data` volume.
 
 ### GitOps updater
 

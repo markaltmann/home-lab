@@ -1,0 +1,15 @@
+[Unit]
+Description=WireGuard NAT rules for wg-portal
+After=network-online.target
+Wants=network-online.target
+Before=wg-portal.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/wireguard/nftables.nft
+ExecReload=/usr/sbin/nft -f /etc/wireguard/nftables.nft
+ExecStop=-/usr/sbin/nft delete table inet wireguard
+
+[Install]
+WantedBy=multi-user.target

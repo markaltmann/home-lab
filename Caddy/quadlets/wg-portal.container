@@ -1,0 +1,46 @@
+[Unit]
+Description=WireGuard Portal VPN Management (wg-portal)
+Wants=network-online.target caddynet-network.service caddy.service
+After=network-online.target caddynet-network.service caddy.service
+
+[Container]
+Image=docker.io/wgportal/wg-portal:v2.4.0@sha256:b5f636d4eb8c4fb5e5d37f53ac5d582fdc8cb100fa714758b16062a7b1708f5a
+ContainerName=wg-portal
+# Host networking is required to manage the host's WireGuard interface (wg0)
+# directly. No PublishPort is used: WireGuard listens on UDP 51820 in the host
+# network namespace (allowed by the Hetzner Cloud Firewall on IPv4 and IPv6),
+# and the web UI binds only to the caddynet gateway 172.19.0.1:8888 in
+# /etc/wg-portal/config.yml. Caddy proxies that UI at vpn.altmann.it.
+Network=host
+# Host-managed, non-secret config template: Caddy/quadlets/wg-portal-config.yml.tmpl.
+Volume=/etc/wg-portal/config.yml:/app/config/config.yml:ro,Z
+Volume=wg_portal_data:/app/data
+Environment=WG_PORTAL_CONFIG=/app/config/config.yml
+# Secrets are injected as environment variables and read by wg-portal's own
+# configuration loader (and ${...} substitution for the OIDC client secret).
+Secret=wg-portal-encryption-passphrase,type=env,target=WG_PORTAL_DATABASE_ENCRYPTION_PASSPHRASE
+Secret=wg-portal-session-secret,type=env,target=WG_PORTAL_WEB_SESSION_SECRET
+Secret=wg-portal-csrf-secret,type=env,target=WG_PORTAL_WEB_CSRF_SECRET
+Secret=wg-portal-admin-password,type=env,target=WG_PORTAL_CORE_ADMIN_PASSWORD
+Secret=wg-portal-oidc-client-secret,type=env,target=WG_PORTAL_OIDC_CLIENT_SECRET
+ReadOnly=true
+ReadOnlyTmpfs=true
+NoNewPrivileges=true
+DropCapability=ALL
+# Only the capability needed to create/configure wg0 via netlink; ping checks
+# are disabled in config.yml so CAP_NET_RAW is not required.
+AddCapability=CAP_NET_ADMIN
+PidsLimit=256
+Memory=512m
+HealthCmd=CMD /usr/bin/curl -fsS --max-time 5 http://172.19.0.1:8888/app/
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=15s
+
+[Service]
+Restart=always
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target default.target

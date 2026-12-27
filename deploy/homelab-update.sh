@@ -11,7 +11,8 @@
 #
 # Managed (overwritten) on the server:
 #   Caddy/Caddyfile                   -> /etc/caddy/Caddyfile
-#   Caddy/sites/auth.conf, searxng.conf, invidious.conf, comet.conf -> /etc/caddy/sites/
+#   Caddy/sites/auth.conf, searxng.conf, invidious.conf, comet.conf, vpn.conf
+#                                     -> /etc/caddy/sites/
 #   Caddy/quadlets/caddy.container,
 #             pocket-id.container,
 #             searxng.container,
@@ -19,9 +20,11 @@
 #             invidious-companion.container,
 #             invidious.container,
 #             comet-db.container,
-#             comet.container             -> /etc/containers/systemd/
+#             comet.container,
+#             wg-portal.container          -> /etc/containers/systemd/
 # Never touched: /etc/caddy/.env, /etc/pocket-id/, /etc/invidious/, /etc/comet/,
-# Podman secrets, UFW, CrowdSec, sysctl (host-managed).
+# /etc/wg-portal/, /etc/wireguard/, Podman secrets, firewall/nftables,
+# CrowdSec, sysctl (host-managed).
 #
 # Install (see README.md "Automated image updates & host deployment"):
 #   install -m 755 deploy/homelab-update.sh /usr/local/bin/homelab-update.sh
@@ -59,8 +62,9 @@ CONTAINER_QUADLETS=(
   invidious.container
   comet-db.container
   comet.container
+  wg-portal.container
 )
-SITES=(auth.conf searxng.conf invidious.conf comet.conf)
+SITES=(auth.conf searxng.conf invidious.conf comet.conf vpn.conf)
 
 # HTTP health checks after any restart ("<url> <expected status>").
 HEALTH_CHECKS=(
@@ -72,6 +76,8 @@ HEALTH_CHECKS=(
   # Unauthenticated companion API must be rejected (proves the /companion/* route).
   "https://yt.altmann.it/companion/youtubei/v1/player 401"
   "https://comet.altmann.it/health 200"
+  # wg-portal redirects / -> /app; /app/ serves the SPA and returns 200.
+  "https://vpn.altmann.it/app/ 200"
 )
 
 log() { printf '[homelab-update] %s\n' "$*"; }
@@ -260,13 +266,14 @@ main() {
     exit 0
   fi
 
-  # Restart order: upstreams first, Caddy (the edge) last. For Invidious,
-  # database -> companion -> app; Comet, database -> app.
+  # Restart order: upstreams first, Caddy (the edge), then wg-portal last.
+  # For Invidious, database -> companion -> app; Comet, database -> app.
+  # wg-portal fetches Pocket ID OIDC discovery through Caddy at startup.
   local ordered=()
   for unit in pocket-id.service searxng.service \
       invidious-db.service invidious-companion.service invidious.service \
       comet-db.service comet.service \
-      caddy.service; do
+      caddy.service wg-portal.service; do
     case " ${changed[*]} " in
       *" $unit "*) ordered+=("$unit") ;;
     esac

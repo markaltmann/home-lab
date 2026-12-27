@@ -32,5 +32,8 @@ FROM docker.io/library/postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299b
 # quadlet: comet.container
 FROM docker.io/g0ldyy/comet:latest@sha256:3dcb2b1802bcc45ea9c1f1206088985baa88a8321ab3cb3408976356bfa8bbb3
 
+# quadlet: wg-portal.container
+FROM docker.io/wgportal/wg-portal:v2.4.0@sha256:b5f636d4eb8c4fb5e5d37f53ac5d582fdc8cb100fa714758b16062a7b1708f5a
+
 # quadlet: whoami.container
 FROM docker.io/containous/whoami:latest
