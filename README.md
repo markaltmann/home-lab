@@ -32,6 +32,7 @@ Quick links:
   - [Kernel settings for HTTP/3 (QUIC)](#kernel-settings-for-http3-quic)
 - [Verification checklist (fresh server, first bring-up)](#verification-checklist-fresh-server-first-bring-up)
 - [Automated image updates & host deployment (GitOps)](#automated-image-updates--host-deployment-gitops)
+- [Inbound IPv6 (client access)](#inbound-ipv6-client-access)
 - [IPv6 rotation for YouTube](#ipv6-rotation-for-youtube)
 - [Security notes](#security-notes)
 - [Troubleshooting](#troubleshooting)
@@ -42,7 +43,7 @@ Quick links:
 
 This repository produces a custom `caddy` binary (via `xcaddy`) and packages it into a container image. It is intended as the reverse-proxy / TLS edge for a homelab of self-hosted services. There is no application source code here — the product is the container build, configuration, and CI that builds and publishes the image.
 
-Architecture in one paragraph: Caddy is the only container with published ports (80/443/tcp, 443/udp). Every upstream service publishes no ports and joins the private dual-stack `caddynet` bridge network, so it is reachable only through Caddy — with automatic TLS via INWX DNS-01, CrowdSec bouncer at the edge, and admin/config endpoints restricted to trusted networks as defense in depth. Everything is digest-pinned and reconciled onto the server by a GitOps updater.
+Architecture in one paragraph: Caddy is the only container with published ports (80/443/tcp, 443/udp, on both IPv4 and IPv6). Every upstream service publishes no ports and joins the private dual-stack `caddynet` bridge network, so it is reachable only through Caddy — with automatic TLS via INWX DNS-01, CrowdSec bouncer at the edge, and admin/config endpoints restricted to trusted networks as defense in depth. Everything is digest-pinned and reconciled onto the server by a GitOps updater.
 
 ## Services behind Caddy
 
@@ -195,6 +196,7 @@ The IPAM ranges above exclude these reserved addresses, so dynamically addressed
 
 - **`caddy.container`** — the Caddy edge container:
   - Uses the published GHCR image, mounts config from `/etc/caddy/`, persists `/data` and `/config` in named volumes `caddy_data`/`caddy_config`.
+  - Publishes `80/tcp`, `443/tcp`, and `443/udp` on both IPv4 (`0.0.0.0`) and IPv6 (`[::]`); every upstream container still publishes no ports.
   - Its `Image=` line is digest-pinned and updated automatically by the build workflow — do not hand-edit it; override via `Caddy/quadlets/Containerfile` and `scripts/quadlet-images.py`.
 - **`whoami.container`** — optional smoke-test upstream example (not deployed in production). Joins `caddynet`, publishes no ports, and listens on container port 80 with only `CAP_NET_BIND_SERVICE` added; it is only reachable through the Caddy reverse proxy, so there is no way around TLS.
 - **`pocket-id.container`** — Pocket ID v3.3.0 (pinned multi-arch digest):
@@ -396,10 +398,25 @@ Run these on the host, in order. Assumes only the quadlets above are deployed an
 
 1. Deploy and start, in dependency order: follow [First-time deployment](#first-time-deployment) exactly (including filling in `/etc/caddy/.env` and creating the Pocket ID, Invidious, and Comet Podman secrets), then continue below.
 
-2. DNS at INWX: create A records `auth.altmann.it`, `searx.altmann.it`, `yt.altmann.it`, and `comet.altmann.it` (and any other production site hostnames) → `<server public IP>` (note that the wildcard `*.altmann.it` A record points elsewhere; explicit service A records override it). Under the
+2. DNS at INWX: create A and AAAA records for `auth.altmann.it`, `searx.altmann.it`, `yt.altmann.it`, and `comet.altmann.it` (and any other production site hostnames): A → `<server public IPv4>` and AAAA → the server's stable public IPv6 address (on this host `2a01:4f8:c014:c23b::1`). Do not use the `smart-ipv6-rotator` random address for AAAA. Note that the wildcard `*.altmann.it` A record points elsewhere; explicit service A records override it (there is no wildcard AAAA record). Under the
    global `acme_dns inwx` config, issuance uses the DNS-01 challenge, so TLS works
-   **without** port 80 open; but port 80/443 must be open for serving traffic
-   (`ufw allow 80/tcp && ufw allow 443/tcp && ufw allow 443/udp`).
+   **without** port 80 open; but port 80/443 must be open for serving traffic on both IPv4 and IPv6
+   (`ufw allow 80/tcp && ufw allow 443/tcp && ufw allow 443/udp`, with IPv6 enabled, or equivalent
+   `ip6tables`/nftables rules).
+
+2b. IPv6 ingress checks:
+
+```sh
+# From an external IPv6-capable network (after DNS propagation):
+curl -6 -I https://auth.altmann.it/
+getent ahosts auth.altmann.it | grep ':'   # or query AAAA with dig/DoH
+
+# On the host: both IPv4 and IPv6 bindings should be present.
+podman inspect caddy --format '{{json .HostConfig.PortBindings}}'
+ss -lntup | grep -E ':(80|443)\b'
+curl --noproxy '*' -6 -sS -o /dev/null -w '%{http_code}\n' \
+  --resolve auth.altmann.it:443:[2a01:4f8:c014:c23b::1] https://auth.altmann.it/
+```
 
 3. Config sanity check before diving into logs:
 
@@ -557,11 +574,21 @@ ls /etc/homelab/backup/                           # previous file states (newest
   `podman login --authfile /etc/containers/auth.json ghcr.io -u <user>` with a classic PAT that has `read:packages`, then `chmod 600 /etc/containers/auth.json`. Without access the updater fails before changing anything.
 - With Dependabot auto-merge enabled, image updates reach the server without human review; health checks plus rollback are the safety net. If you prefer reviewing image updates manually, restrict `dependabot-auto-merge.yml` (or remove the `docker` group from it).
 
+## Inbound IPv6 (client access)
+
+Caddy publishes `80/tcp`, `443/tcp`, and `443/udp` on both IPv4 (`0.0.0.0`) and IPv6 (`[::]`) in `Caddy/quadlets/caddy.container`. Upstream containers remain reachable only on `caddynet` with no published ports; Caddy terminates TLS and proxies them.
+
+For every production hostname, INWX has both an A record (stable public IPv4) and an AAAA record pointing to the server's **stable** public IPv6 address from its routed `/64` (on this host `2a01:4f8:c014:c23b::1`). The production AAAA records are `auth.altmann.it`, `searx.altmann.it`, `yt.altmann.it`, and `comet.altmann.it` (TTL 300). Never point AAAA at the `smart-ipv6-rotator` random address: that address rotates for outbound YouTube egress and is not an inbound endpoint.
+
+The host must allow inbound 80/tcp, 443/tcp, and 443/udp on both IPv4 and IPv6 (UFW with IPv6 enabled, or equivalent `ip6tables`/nftables rules). Caddy's `private_ranges` admin restrictions apply to IPv6 clients as well; the explicit home-admin `/32` entries in `Caddy/sites/auth.conf` and `Caddy/sites/comet.conf` are IPv4-only, so administering over a public IPv6 address requires private LAN/VPN access or adding an IPv6 allowlist entry.
+
 ## IPv6 rotation for YouTube
 
 ### How it works
 
-The host has a routed public IPv6 `/64` (`2a01:4f8:c014:c23b::/64`). Invidious/Companion reach Google over IPv6 and the host-side [smart-ipv6-rotator](https://docs.invidious.io/ipv6-rotator/) adds a random preferred address from that `/64` plus policy routes for Google's IPv6 ranges, rotating it twice daily and at boot. `caddynet` is dual-stack; containers use private ULAs and NAT66. The rotator address must stay preferred (no `--not-preferred`): Netavark's IPv6 masquerade selects the interface's preferred address, so container and host egress use the rotated public IPv6 until the next rotation. `force_resolve: ipv6` is set in `/etc/invidious/config.yml`.
+The rotating address is for outbound Google/YouTube requests only; inbound service DNS uses the stable IPv6 address described in [Inbound IPv6 (client access)](#inbound-ipv6-client-access). Never create AAAA records for the rotator address.
+
+The host has a routed public IPv6 `/64` (`2a01:4f8:c014:c23b::/64`). Invidious/Companion reach Google over IPv6 and the host-side [smart-ipv6-rotator](https://docs.invidious.io/ipv6-rotator/) adds a random preferred address from that `/64` plus policy routes for Google's IPv6 ranges, rotating it twice daily and at boot. `caddynet` is dual-stack; containers use private ULAs and NAT66. The rotator address must stay preferred (no `--not-preferred`): Netavark's IPv6 masquerade selects the interface's preferred address, so container egress uses the rotated public IPv6 until the next rotation. `force_resolve: ipv6` is set in `/etc/invidious/config.yml`.
 
 The timer uses `--cron` (skips the per-run reachability test) without `--not-preferred`. Keeping the random address preferred is required for Podman/Netavark IPv6 masquerading: its `masquerade` rule rewrites container egress to the interface's preferred address, so this also makes outbound container and host traffic use the rotated address until the next rotation. Check it with:
 
@@ -631,8 +658,8 @@ systemctl start caddy.service
 
 - DO NOT commit secrets. Keep `.env` local or use a secrets manager or Podman secrets. The Pocket ID encryption key lives only in the Podman secret `pocket-id-encryption-key`; back it up securely and never put it in `/etc/pocket-id/pocket-id.env` or Git. Invidious DB/config/companion secrets live only in Podman secrets (`invidious-db-password`, `invidious-config`, `invidious-companion-key`); `invidious_companion_key` must match the companion secret and be exactly 16 alphanumeric characters. Comet credentials live only in Podman secrets (`comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, `comet-public-api-token`); `/etc/comet/comet.env` contains only non-secret runtime configuration and is host-managed.
 - CrowdSec is used as the primary protective middleware by default for publicly available sites.
-- Pocket ID's admin and initial-setup APIs are restricted to private client ranges plus an explicit home-admin IP allowlist at Caddy (`Caddy/sites/auth.conf`); use LAN/VPN or an allowlisted IP for administration.
-- Comet's admin and configuration routes (`/admin*`, `/configure*`, `/<configure-link>/configure`) are likewise restricted to private client ranges plus the explicit home-admin IP allowlist at Caddy (`Caddy/sites/comet.conf`), in addition to their passwords. Use LAN/VPN or an allowlisted IP for administration; keep public API and health routes reachable.
+- Pocket ID's admin and initial-setup APIs are restricted to private client ranges plus an explicit home-admin IP allowlist at Caddy (`Caddy/sites/auth.conf`); use LAN/VPN or an allowlisted IP for administration. The explicit allowlist entry is IPv4-only; add an IPv6 entry if admin access over public IPv6 is needed.
+- Comet's admin and configuration routes (`/admin*`, `/configure*`, `/<configure-link>/configure`) are likewise restricted to private client ranges plus the explicit home-admin IP allowlist at Caddy (`Caddy/sites/comet.conf`), in addition to their passwords. Use LAN/VPN or an allowlisted IP for administration; keep public API and health routes reachable. The explicit allowlist entry is IPv4-only; add an IPv6 entry if admin access over public IPv6 is needed.
 - Admin/config endpoints of public-facing services must always be restricted to trusted networks as defense in depth, even when the upstream has password authentication. Keep the trusted-network matcher in sync with the home-admin IP allowlist and add VPN client ranges (including the planned Firezone VPN) when deployed.
 - TODO: Evaluate adding a WAF layer (Caddy + Coraza + OWASP ModSecurity Core Rule Set) as a complement/alternative to CrowdSec — run an engineering spike to evaluate false positives and operational cost.
 - Open operational tasks (backups, external client verification, subsystem review) are tracked in [TODO.md](TODO.md).

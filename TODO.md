@@ -2,6 +2,11 @@
 
 Open tasks that require host/external administration outside the GitOps updater.
 
+## Caddy / Inbound IPv6
+
+- [ ] Verify IPv6 ingress for `auth.altmann.it`, `searx.altmann.it`, `yt.altmann.it`, and `comet.altmann.it` from an external IPv6-capable client (DNS AAAA propagation, TLS, CrowdSec, and admin `403` behavior for public IPv6).
+- [ ] Review whether the home-admin IPv6 address/prefix should be added to `Caddy/sites/auth.conf` and `Caddy/sites/comet.conf`; their explicit allowlist entries are currently IPv4-only (`92.209.236.202/32`), so public IPv6 admin access is blocked unless on LAN/VPN.
+
 ## SearXNG
 
 - [ ] Back up the `searxng_config` volume off-host (contains `settings.yml`, including the generated `secret_key`, `contact_url`, and DuckDuckGo engine workaround). No backup target/job is currently configured.
