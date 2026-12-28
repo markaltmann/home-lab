@@ -403,7 +403,7 @@ shred -u /tmp/wg-portal-oidc-client-secret
 systemctl restart wg-portal.service
 ```
 
-4. Verify “Login with Pocket ID” works with a `vpn-admins` user and that the account has admin rights (can manage interfaces/peers). Only then disable local login: set `core.disable_admin_user: true` and `auth.hide_login_form: true` in `/etc/wg-portal/config.yml`, then `systemctl restart wg-portal.service`. To recover from a mistake, set both back to `false` and restart.
+4. Verify “Login with Pocket ID” works with a `vpn-admins` user and that the account has admin rights (can manage interfaces/peers). Only then disable local login: set `core.disable_admin_user: true` and `auth.hide_login_form: true` in `/etc/wg-portal/config.yml`, then `systemctl restart wg-portal.service`. Finally, sign in with the OIDC admin account and delete the temporary `admin@wgportal.local` user (`disable_admin_user` only stops it from being recreated). To recover from a mistake, set both back to `false` and restart.
 
 Peer connectivity checks (from an external client using the downloaded wg-quick config):
 - `wg show` / `wg-quick up` handshake succeeds; `curl -4 https://vpn.altmann.it/app/` and `curl -6 https://vpn.altmann.it/app/` return `200` while connected (proves Caddy trusts the peer subnets).

@@ -4,13 +4,13 @@ Open tasks that require host/external administration outside the GitOps updater.
 
 ## WireGuard / wg-portal
 
-- [ ] Create the INWX A (`91.98.42.83`) and AAAA (`2a01:4f8:c014:c23b::1`) records for `vpn.altmann.it`; never point AAAA at the rotating IPv6 address.
-- [ ] Install the host-managed `/etc/wg-portal/config.yml`, WireGuard NAT/sysctl files, and `wg-portal.container`; reinstall the updated `/usr/local/bin/homelab-update.sh` (the updater does not self-update).
-- [ ] Create the `vpn-users` and `vpn-admins` Pocket ID groups and the `wg-portal` OIDC client (callback `https://vpn.altmann.it/api/v0/auth/login/pocket-id/callback`, custom client ID `wg-portal`, secret in the `wg-portal-oidc-client-secret` Podman secret).
-- [ ] In the portal, create `wg0` (`10.8.0.1/24`, `fd10:8::1/64`, port `51820`) and configure full-tunnel peer defaults (`0.0.0.0/0`, `::/0`, endpoint `vpn.altmann.it:51820`); verify a peer handshake and IPv4/IPv6 internet egress.
-- [ ] After verifying Pocket ID OIDC login grants admin access to a `vpn-admins` user, set `core.disable_admin_user: true` and `auth.hide_login_form: true` in `/etc/wg-portal/config.yml` and restart `wg-portal.service`.
+- [x] Create the INWX A (`91.98.42.83`) and AAAA (`2a01:4f8:c014:c23b::1`) records for `vpn.altmann.it`; never point AAAA at the rotating IPv6 address.
+- [x] Install the host-managed `/etc/wg-portal/config.yml`, WireGuard NAT/sysctl files, and `wg-portal.container`; reinstall the updated `/usr/local/bin/homelab-update.sh` (the updater does not self-update).
+- [x] Create the `vpn-users` and `vpn-admins` Pocket ID groups and the `wg-portal` OIDC client (callback `https://vpn.altmann.it/api/v0/auth/login/pocket-id/callback`, custom client ID `wg-portal`, secret in the `wg-portal-oidc-client-secret` Podman secret).
+- [x] In the portal, create `wg0` (`10.8.0.1/24`, `fd10:8::1/64`, port `51820`) and configure full-tunnel peer defaults (`0.0.0.0/0`, `::/0`, endpoint `vpn.altmann.it:51820`); verify a peer handshake and IPv4/IPv6 internet egress.
+- [x] After verifying Pocket ID OIDC login grants admin access to a `vpn-admins` user, set `core.disable_admin_user: true` and `auth.hide_login_form: true` in `/etc/wg-portal/config.yml`, restart `wg-portal.service`, and delete the temporary local `admin@wgportal.local` user.
 - [ ] Back up the `wg_portal_data` volume and the five `wg-portal-*` Podman secrets off-host. The encryption passphrase is immutable once keys are stored; losing it makes stored WireGuard keys unrecoverable. No backup target/job is currently configured.
-- [ ] Confirm the Hetzner Cloud Firewall allows inbound UDP `51820` on both IPv4 and IPv6, and re-check after any firewall or network changes.
+- [x] Confirm the Hetzner Cloud Firewall allows inbound UDP `51820` on both IPv4 and IPv6, and re-check after any firewall or network changes.
 
 ## Caddy / Inbound IPv6
 
