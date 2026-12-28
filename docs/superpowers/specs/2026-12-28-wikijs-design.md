@@ -1,7 +1,7 @@
 # Wiki.js 3.13.0 Self-Hosted Wiki (`wiki.altmann.it`) — Design Spec
 
 **Date:** 2026-12-28
-**Status:** Updated with confirmed decisions — awaiting approval
+**Status:** Approved
 **Decision:** Deploy **Wiki.js 3.13.0**; keep Outline 1.14.1 as a documented fallback.
 
 ## Intent and context
@@ -76,8 +76,8 @@ startup schema migrations.
 
 | Component | Image / address | Storage / health | Notes |
 | --- | --- | --- | --- |
-| Wiki.js app (`wiki.container`) | `docker.io/requarks/wiki:3.13.0@sha256:<pinned>`; `172.19.0.13` / `fd19:7e57:0:1::13`; MAC `02:19:00:00:00:13`; container port 3000 | Named volume `wiki_data` mounted at `/wiki/data`; health via `/_live` and `/_ready` | Joins `caddynet.network`; no `PublishPort`. Runs with `ReadOnly=true`, writable `/wiki/data`, and writable tmpfs for `/tmp` and `/home/node` as needed by Chromium/Puppeteer. Verify actual image UID/GID during rollout checks before setting `User`/`Group`. |
-| PostgreSQL 18 (`wiki-db.container`) | `docker.io/library/postgres:18-alpine@sha256:<pinned>`; `172.19.0.14` / `fd19:7e57:0:1::14`; MAC `02:19:00:00:00:14` | Named volume `wiki_db_data` at `/var/lib/postgresql` (PostgreSQL 18 path); health `pg_isready -U wiki -d wiki` | Joins `caddynet.network`; no `PublishPort`. `User=999`, `Group=999`, read-only rootfs, `Tmpfs=/run/postgresql:rw,mode=0777`, password via Podman secret. |
+| Wiki.js app (`wiki.container`) | `docker.io/requarks/wiki:3.13.0@sha256:<pinned>`; `172.19.0.13` / `fd19:7e57:0:1::13`; MAC `02:19:00:00:00:13`; container port 3000 | Named volume `wiki_data` mounted at `/wiki/data`; health via `/_live` and `/_ready` | Joins `caddynet.network`; no `PublishPort`. Runs with `ReadOnly=true`, writable `/wiki/data`, and writable tmpfs for `/tmp` and `/home/node` as needed by Chromium/Puppeteer. Image runs as `node` (UID/GID `1000:1000`). |
+| PostgreSQL 18 (`wiki-db.container`) | `docker.io/library/postgres:18-alpine@sha256:<pinned>`; `172.19.0.14` / `fd19:7e57:0:1::14`; MAC `02:19:00:00:00:14` | Named volume `wiki_db_data` at `/var/lib/postgresql` (PostgreSQL 18 path); health `pg_isready -U wiki -d wiki` | Joins `caddynet.network`; no `PublishPort`. `User=70`, `Group=70`, read-only rootfs, `Tmpfs=/run/postgresql:rw,mode=0777`, password via Podman secret (`uid=70,gid=70`). |
 | Caddy (`Caddy/sites/wiki.conf`) | `wiki.altmann.it` | TLS via existing `inwx_tls`; health checks through public HTTPS via loopback resolution | `import access_log`, `import security_headers`, `route { crowdsec; ...; reverse_proxy wiki:3000; }`. WebSocket upgrades for `/_collab` work through Caddy by default. Preserve `X-Forwarded-*`; configure Wiki.js to trust the proxy. |
 
 No Redis container is required. Wiki.js uses PostgreSQL for data, full-text
@@ -195,7 +195,7 @@ No direct app/DB ports are published and no host firewall ports are added.
   Back up logical PostgreSQL dumps plus the `/wiki/data` volume and runtime
   secrets/config. Do not back up ephemeral cache/temp data.
 - Podman secrets: `wiki-db-password` (mounted via the image's supported secret/file
-  mechanism, e.g. `DB_PASS_FILE`; confirm exact env in prototype). OIDC client
+  mechanism, `DB_PASS_FILE`). OIDC client
   secret stays in Wiki.js admin configuration (DB), not in Git. Back up secrets
   separately off-host.
 - **Confirmed simple v1 scope:** current repo practice is validated Hetzner server
@@ -227,7 +227,7 @@ No direct app/DB ports are published and no host firewall ports are added.
   before changing/restarting units if the backup fails. Optionally upload the dump
   to Hetzner Object Storage when configured and credentials are available. The
   guard must not silently skip because the DB is temporarily unavailable.
-- Proposed guarded process: Dependabot/quadlet sync or manual update → updater
+- Guarded process: Dependabot/quadlet sync or manual update → updater
   detects changed Wiki.js/PostgreSQL unit → backup guard dumps/verifies (and
   optionally uploads) → deploy/restart changed units → verify `/_live`, `/_ready`,
   login, content, attachments, logs. If a problem requires schema rollback, restore
