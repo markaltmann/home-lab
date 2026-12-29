@@ -1,0 +1,44 @@
+[Unit]
+Description=Wiki.js PostgreSQL Database
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=docker.io/library/postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+ContainerName=wiki-db
+HostName=wiki-db
+Environment=POSTGRES_DB=wiki
+Environment=POSTGRES_USER=wiki
+Environment=POSTGRES_PASSWORD_FILE=/run/secrets/db_password
+Secret=wiki-db-password,type=mount,target=db_password,uid=70,gid=70,mode=0400
+# PostgreSQL 18 keeps versioned data under /var/lib/postgresql; :U chowns a fresh volume to postgres (70:70).
+Volume=wiki_db_data:/var/lib/postgresql:U
+Network=caddynet.network
+# Static IPs in the reserved range (.2 Caddy, .3 Pocket ID, .4 whoami, .5 SearXNG, .6 Invidious DB, .7 Companion, .8 Invidious, .9 Comet DB, .10 Comet, .13 wiki, .14 wiki-db; .11/.12 reserved for Vikunja).
+IP=172.19.0.14
+IP6=fd19:7e57:0:1::14
+# Static MAC keeps bridge ARP stable across container restarts.
+PodmanArgs=--mac-address=02:19:00:00:00:14
+# No PublishPort on purpose: Postgres is only reachable through caddynet.
+ReadOnly=true
+ReadOnlyTmpfs=true
+# PostgreSQL needs a writable Unix socket directory.
+Tmpfs=/run/postgresql:rw,mode=0777
+User=70
+Group=70
+NoNewPrivileges=true
+DropCapability=ALL
+PidsLimit=256
+Memory=512m
+HealthCmd=CMD pg_isready -U wiki -d wiki
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=15s
+
+[Service]
+Restart=always
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target default.target
