@@ -1,0 +1,47 @@
+[Unit]
+Description=Wiki.js Wiki
+After=network-online.target wiki-db.service
+Wants=network-online.target wiki-db.service
+
+[Container]
+Image=docker.io/requarks/wiki:3.13.0@sha256:6932e9cb0fb56efb8cbcfa108ff4fb624eff4affaf245073ca26dabb0a85b1a7
+ContainerName=wiki
+HostName=wiki
+# Non-secret runtime configuration (DB connection, DB_PASS_FILE path). The image's
+# built-in /wiki/config.yml substitutes $(DB_HOST) etc.; DB_PASS_FILE overrides db.pass.
+EnvironmentFile=/etc/wiki/wiki.env
+Secret=wiki-db-password,type=mount,target=db_password,uid=1000,gid=1000,mode=0400
+# :U chowns a fresh volume to the image user (node, 1000:1000); covers the image's
+# declared /wiki/data/content and /wiki/data/repo volumes.
+Volume=wiki_data:/wiki/data:U
+Network=caddynet.network
+IP=172.19.0.13
+IP6=fd19:7e57:0:1::13
+# Static MAC keeps bridge ARP stable across container restarts.
+PodmanArgs=--mac-address=02:19:00:00:00:13
+# No PublishPort on purpose: Wiki.js is only reachable through Caddy.
+ReadOnly=true
+ReadOnlyTmpfs=true
+# Chromium/Puppeteer scratch space; ReadOnlyTmpfs covers /run and /dev/shm.
+Tmpfs=/tmp:rw,size=512m,mode=1777
+Tmpfs=/wiki/.cache:rw,size=256m,mode=1777
+# Upstream image runs as node (UID/GID 1000).
+User=1000
+Group=1000
+NoNewPrivileges=true
+DropCapability=ALL
+PidsLimit=512
+Memory=1536m
+HealthCmd=CMD /usr/bin/curl -fsS --max-time 5 http://127.0.0.1:3000/_ready
+HealthInterval=30s
+HealthTimeout=10s
+HealthRetries=3
+HealthStartPeriod=120s
+
+[Service]
+Restart=always
+# First start runs schema migrations; later starts still re-verify the schema.
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target default.target
