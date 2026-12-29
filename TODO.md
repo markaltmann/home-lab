@@ -30,3 +30,18 @@ Open tasks that require host/external administration outside the GitOps updater.
 - [ ] Configure and verify the Torznab integration in external clients (e.g. Sonarr, Radarr, Prowlarr) using `https://comet.altmann.it/s/<token>/torznab/api`. The API search endpoint itself is verified working; client-side verification remains manual.
 - [ ] Review Comet memory/CPU usage and decide whether to enable any currently disabled optional subsystems or private indexers (`BACKGROUND_SCRAPER_ENABLED`, `DMM_INGEST_ENABLED`, `COMETNET_ENABLED`, `ANIME_MAPPING_ENABLED`, `PROXY_DEBRID_STREAM`, or private scrapers) in `/etc/comet/comet.env`.
 - [x] Back up the Podman secrets `comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, and `comet-public-api-token`, plus the `comet_db_data` and `comet_data` volumes, off-host. Covered by the validated Hetzner server backups; a separate Synology backup job is in planning.
+
+## Wiki.js
+
+- [ ] Create the INWX A (`91.98.42.83`) and AAAA (`2a01:4f8:c014:c23b::1`) records for `wiki.altmann.it`.
+- [ ] Install `/etc/wiki/wiki.env` (with temporary `ADMIN_EMAIL`/`ADMIN_PASS`), create the `wiki-db-password` secret, install `wiki-db.container`/`wiki.container`/`wiki.conf`, reinstall `/usr/local/bin/homelab-update.sh`, then `daemon-reload` and start `wiki-db.service wiki.service`.
+- [ ] Verify `/_live` and `/_ready` return 200 through Caddy; record startup duration and confirm the updater's default 120s health wait suffices (extend if migrations are slower).
+- [ ] Complete the Wiki.js first-run setup per README "Wiki.js (wiki.altmann.it)": hostname, Trust Proxy, groups (`wiki-users`/`wiki-admins`), OIDC strategy + Pocket ID client with the exact strategy callback, group mapping verified with a real `wiki-admins` and a real `wiki-users` login.
+- [ ] Verify users outside the groups cannot read/write (Pocket ID client group restriction and/or emptied default Users group rules).
+- [ ] From an external (non-trusted) IP: `curl -I https://wiki.altmann.it/_admin` → 403; `/_api/groups` → 403; `/_terminal` → 403; `/_mcp` → 403; `/` and `/login` → 200. From a trusted IP: the admin UI loads.
+- [ ] Exercise a normal wiki-user session end-to-end from outside the trusted networks (login, read, edit, comment, upload, icon picker, collab websocket) — confirms the matcher didn't over-block. Then restart `wiki.service` and confirm pages, history, and uploads persist (content lives in PostgreSQL, uploads in `wiki_data`).
+- [ ] Confirm MCP is unavailable (admin area shows MCP disabled; `/_mcp` blocked). Enabling MCP later requires reviewing/removing the `/_api/oauth*` Caddy block (and the `shortcut:` on `/_api/system*`) so OAuth 2.1 connectors work; v1 keeps them blocked.
+- [ ] Measure wiki container memory/PIDs under render + edit load; adjust `Memory=`/`PidsLimit=` from measured usage.
+- [ ] After OIDC verification: remove `ADMIN_EMAIL`/`ADMIN_PASS` from `/etc/wiki/wiki.env`, disable local password login, delete the seeded admin, restart.
+- [ ] Trigger a simulated image update (manual updater run with a changed `wiki.container`) and confirm the guard writes a dump under `/etc/homelab/wiki-dumps/` before restarting; then run a one-off restore drill: create scratch DB `wiki_restore_test` in the wiki-db container, `pg_restore` the dump into it, verify page rows, drop the scratch DB.
+- [ ] Back up `wiki_db_data`, `wiki_data`, and the `wiki-db-password` secret off-host (Hetzner server backups; Synology job still in planning).

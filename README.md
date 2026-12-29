@@ -29,6 +29,7 @@ Quick links:
   - [First-time deployment](#first-time-deployment)
   - [Post-deployment notes](#post-deployment-notes)
   - [WireGuard VPN (wg-portal)](#wireguard-vpn-wg-portal)
+  - [Wiki.js (wiki.altmann.it)](#wikijs-wikialtmannit)
   - [CrowdSec integration](#crowdsec-integration)
   - [Kernel settings for HTTP/3 (QUIC)](#kernel-settings-for-http3-quic)
 - [Verification checklist (fresh server, first bring-up)](#verification-checklist-fresh-server-first-bring-up)
@@ -55,6 +56,7 @@ Architecture in one paragraph: Caddy is the only container with published ports 
 | `yt.altmann.it` | Invidious + Invidious Companion | `invidious:3000`; `/companion/*` → `invidious-companion:8282` | `invidious.conf` | Public (CrowdSec) |
 | `comet.altmann.it` | Comet (Stremio add-on, Torznab) | `comet:8000` | `comet.conf` | `/health`, Stremio manifests, `/s/<token>/*`; `/admin*`, `/configure*`, `/<configure-link>/configure` restricted to private ranges, WireGuard peer ranges, + home-admin IP allowlist |
 | `vpn.altmann.it` | WireGuard Portal (`wg-portal`) | `172.19.0.1:8888` (host gateway) | `vpn.conf` | Entire portal restricted to private ranges, WireGuard peer ranges (`10.8.0.0/24`, `fd10:8::/64`), + home-admin IP allowlist |
+| `wiki.altmann.it` | Wiki.js 3.13.0 | `wiki:3000` | `wiki.conf` | Wiki content behind Pocket ID login (`wiki-users`/`wiki-admins` only); `/_admin`, admin-only API prefixes, `/_terminal`, `/_scim`, and `/_mcp` restricted to private ranges, WireGuard peer ranges, + home-admin IP allowlist |
 
 `hello.conf` and `whoami.conf` are optional local smoke-test examples and are not deployed to production.
 
@@ -65,6 +67,7 @@ Per-service details:
 - **Invidious** (`Caddy/sites/invidious.conf` → `invidious:3000`, `/companion/*` → `invidious-companion:8282`): the app uses PostgreSQL (`invidious-db`), persists complementary data in named volumes, and reads its full runtime configuration (including secrets) from the Podman secret `invidious-config` mounted at `/run/secrets/config.yml`. `force_resolve: ipv6` is enabled so upstream YouTube requests use IPv6 and benefit from host-side IPv6 rotation. Administrator settings (`admins`, site toggles, default home/feed menu) are configured durably in `/etc/invidious/config.yml`; after editing, refresh the secret (`podman secret create --replace invidious-config /etc/invidious/config.yml`) and restart `invidious.service`, because the read-only container cannot persist admin-page writes to `config/config.yml`.
 - **Comet** (`Caddy/sites/comet.conf` → `comet:8000`): exposes the Stremio add-on and Torznab indexer API. Its admin and configuration routes (`/admin*`, `/configure*`, and `/<configure-link>/configure`) are restricted at Caddy to private network ranges (LAN/VPN), WireGuard peer subnets (`10.8.0.0/24`, `fd10:8::/64`), plus the explicit home-admin IP allowlist, in addition to their Comet passwords; `/health`, Stremio manifests, and `/s/<token>/*` API routes remain public. It uses PostgreSQL (`comet-db`), persists application data and database state in named volumes, and reads non-secret runtime settings from `/etc/comet/comet.env` plus secrets from the Podman secrets `comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, and `comet-public-api-token`.
 - **WireGuard VPN** (`Caddy/sites/vpn.conf` → `172.19.0.1:8888`): `wg-portal` runs with host networking to manage the host's `wg0` interface directly (`10.8.0.1/24`, `fd10:8::1/64`) and serve WireGuard on UDP `51820`. Its UI binds only to the `caddynet` gateway `172.19.0.1:8888`, and the entire `vpn.altmann.it` site is restricted at Caddy to private ranges, WireGuard peer ranges (`10.8.0.0/24`, `fd10:8::/64`), and the home-admin IP allowlist. Authentication uses Pocket ID OIDC (`vpn-users`/`vpn-admins` groups); peers use full-tunnel `AllowedIPs = 0.0.0.0/0, ::/0` with host-side NAT masquerading for both peer subnets out `eth0`. Secrets live in Podman secrets and non-secret config in `/etc/wg-portal/config.yml` (template `Caddy/quadlets/wg-portal-config.yml.tmpl`). See [WireGuard VPN (wg-portal)](#wireguard-vpn-wg-portal).
+- **Wiki.js** (`Caddy/sites/wiki.conf` → `wiki:3000`): PostgreSQL-backed (`wiki-db`, no Redis) with digest-pinned images and a read-only rootfs plus writable `wiki_data`/`wiki_db_data` volumes and tmpfs. The database password lives in the Podman secret `wiki-db-password`, mounted at `/run/secrets/db_password` and read via `DB_PASS_FILE`. Admin routes (`/_admin`, admin-only API prefixes, `/_terminal`, `/_scim`, `/_mcp`) are restricted at Caddy to private ranges, WireGuard peer ranges, plus the home-admin IP allowlist, with Wiki.js permissions as the second layer. MCP stays disabled in v1 (`/_mcp` blocked at Caddy); enabling it later requires reviewing/removing the `/_api/oauth*` Caddy block (and the `shortcut:` on `/_api/system*`) so OAuth 2.1 connectors work. See [Wiki.js (wiki.altmann.it)](#wikijs-wikialtmannit).
 
 ## Repository layout
 
@@ -72,14 +75,15 @@ Per-service details:
 |---|---|
 | `Caddy/Dockerfile.caddy` | Multi-stage build using `xcaddy` to compile Caddy with the selected modules. |
 | `Caddy/Caddyfile` | Global Caddy settings (ACME via INWX, CrowdSec provider) and `import sites/*`. |
-| `Caddy/sites/` | Per-site Caddyfile fragments (production: `auth.conf`, `searxng.conf`, `invidious.conf`, `comet.conf`, `vpn.conf`; examples: `whoami.conf`, `hello.conf`). |
-| `Caddy/quadlets/` | Systemd quadlet units and templates for production (Caddy, network, Pocket ID, SearXNG, Invidious with PostgreSQL and Invidious Companion, Comet with PostgreSQL, WireGuard Portal) plus the optional `whoami` smoke-test example. |
+| `Caddy/sites/` | Per-site Caddyfile fragments (production: `auth.conf`, `searxng.conf`, `invidious.conf`, `comet.conf`, `vpn.conf`, `wiki.conf`; examples: `whoami.conf`, `hello.conf`). |
+| `Caddy/quadlets/` | Systemd quadlet units and templates for production (Caddy, network, Pocket ID, SearXNG, Invidious with PostgreSQL and Invidious Companion, Comet with PostgreSQL, WireGuard Portal, Wiki.js with PostgreSQL 18) plus the optional `whoami` smoke-test example. |
 | `Caddy/quadlets/Containerfile` | Dependabot-tracked manifest mirroring the quadlet image references (Dependabot's Docker ecosystem cannot parse Podman `*.container` files). |
 | `Caddy/podman-compose.yml` | Local dev compose definition for quick testing. |
 | `Caddy/.env.tmpl` | Template for required environment variables (copy to `Caddy/.env` for local testing). |
 | `refs.txt` | Version references used by CI to label and build the image. |
 | `scripts/quadlet-images.py` | Keeps `Caddy/quadlets/Containerfile` and the `*.container` quadlets in sync. |
 | `deploy/` | Host-side GitOps updater (`homelab-update.sh` + systemd service/timer) that pulls pinned images and restarts changed services, host-side `smart-ipv6-rotator` service/timer for rotating Google/YouTube IPv6 egress, and host-managed WireGuard NAT/sysctl templates (`wireguard-nftables.nft`, `wireguard-nftables.service`, `wireguard-sysctl.conf`). |
+| `tests/` | Bash integration tests (`test-homelab-update-wiki-guard.sh`) covering the updater's wiki backup guard and restart ordering. |
 
 ## Local development
 
@@ -161,8 +165,9 @@ podman run --rm \
 | `wg-portal-csrf-secret` | `wg-portal.container` | CSRF signing secret |
 | `wg-portal-admin-password` | `wg-portal.container` | Temporary initial local admin password (`admin@wgportal.local`); disable local admin after OIDC verification |
 | `wg-portal-oidc-client-secret` | `wg-portal.container` | Pocket ID OIDC client secret for the `wg-portal` client |
+| `wiki-db-password` | `wiki-db.container`, `wiki.container` | PostgreSQL password via `DB_PASS_FILE` (mounted at `/run/secrets/db_password`) |
 
-- Create secret files without a trailing newline. Non-secret runtime settings live in host-managed files: `/etc/caddy/.env` (from `Caddy/quadlets/.env.tmpl`), `/etc/pocket-id/pocket-id.env` (from `Caddy/quadlets/pocket-id.env.tmpl`), `/etc/comet/comet.env` (from `Caddy/quadlets/comet.env.tmpl`), and `/etc/wg-portal/config.yml` (from `Caddy/quadlets/wg-portal-config.yml.tmpl`; contains no secret values).
+- Create secret files without a trailing newline. Non-secret runtime settings live in host-managed files: `/etc/caddy/.env` (from `Caddy/quadlets/.env.tmpl`), `/etc/pocket-id/pocket-id.env` (from `Caddy/quadlets/pocket-id.env.tmpl`), `/etc/comet/comet.env` (from `Caddy/quadlets/comet.env.tmpl`), `/etc/wg-portal/config.yml` (from `Caddy/quadlets/wg-portal-config.yml.tmpl`; contains no secret values), and `/etc/wiki/wiki.env` (from `Caddy/quadlets/wiki.env.tmpl`; contains a temporary first-boot admin seed only until OIDC setup is verified).
 - For local testing without real DNS/TLS you can temporarily add `tls internal` to a site fragment to use Caddy's internal CA.
 
 ## Build & CI
@@ -182,7 +187,7 @@ For production, the recommended approach is to run containers as systemd-managed
 `caddynet.network` is the dual-stack bridge network that Caddy and all upstream services join. The bridge interface is named `caddynet0` so UFW rules can target it deterministically.
 
 - IPv4 `172.19.0.0/16`: dynamic addresses from `172.19.0.128/25`, leaving `172.19.0.2-127` for static service IPs.
-- IPv6 private ULA `fd19:7e57:0:1::/64` with gateway `fd19:7e57:0:1::1`: container egress via NAT66; dynamic addresses from `fd19:7e57:0:1:8000::/65`, leaving low addresses for static assignments `::2`–`::10`.
+- IPv6 private ULA `fd19:7e57:0:1::/64` with gateway `fd19:7e57:0:1::1`: container egress via NAT66; dynamic addresses from `fd19:7e57:0:1:8000::/65`, leaving low addresses for static assignments `::2`–`::14`.
 
 Static IP assignments (set in the `.container` files):
 
@@ -197,6 +202,8 @@ Static IP assignments (set in the `.container` files):
 | `invidious` | `172.19.0.8` | `fd19:7e57:0:1::8` |
 | `comet-db` | `172.19.0.9` | `fd19:7e57:0:1::9` |
 | `comet` | `172.19.0.10` | `fd19:7e57:0:1::10` |
+| `wiki` | `172.19.0.13` | `fd19:7e57:0:1::13` |
+| `wiki-db` | `172.19.0.14` | `fd19:7e57:0:1::14` |
 
 The IPAM ranges above exclude these reserved addresses, so dynamically addressed containers cannot collide with them. Matching static MAC addresses (`PodmanArgs=--mac-address=...`) keep the bridge ARP table stable across container restarts (avoiding a brief 502 after Pocket ID restarts).
 
@@ -242,6 +249,13 @@ The IPAM ranges above exclude these reserved addresses, so dynamically addressed
   - Persists SQLite state in named volume `wg_portal_data`; reads host-managed `/etc/wg-portal/config.yml` (from `Caddy/quadlets/wg-portal-config.yml.tmpl`, no secrets); injects all secrets as environment variables from Podman secrets.
   - Read-only rootfs with tmpfs, no ping checks (so `CAP_NET_RAW` is not needed), Prometheus metrics listener bound to `127.0.0.1:8787`, and an HTTP healthcheck against the gateway UI.
 - **`wg-portal-config.yml.tmpl`** — non-secret template for `/etc/wg-portal/config.yml`: Pocket ID OIDC (`pocket-id`, callback `https://vpn.altmann.it/api/v0/auth/login/pocket-id/callback`, `vpn-users`/`vpn-admins` allowlist with `^vpn-admins$` admin mapping), gateway-bound UI, default interface CIDRs `10.8.0.0/24` and `fd10:8::/64`, loopback-bound metrics. Configure interface defaults/peers in the portal UI after first start.
+- **`wiki-db.container`** — PostgreSQL 18 Alpine (pinned multi-arch digest) for Wiki.js:
+  - Static IP `172.19.0.14` / `fd19:7e57:0:1::14` on `caddynet`, no published ports; runs as UID/GID `70:70` with a read-only rootfs, all capabilities dropped, tmpfs at `/run/postgresql`, and bounded resources (`Memory=512m`, `PidsLimit=256`).
+  - Persists `/var/lib/postgresql` in named volume `wiki_db_data` (`:U`); reads the password from the Podman secret `wiki-db-password` via `POSTGRES_PASSWORD_FILE`; healthcheck is `pg_isready -U wiki -d wiki`.
+- **`wiki.container`** — Wiki.js 3.13.0 (pinned multi-arch digest):
+  - Static IP `172.19.0.13` / `fd19:7e57:0:1::13` on `caddynet`, no published ports; depends on `wiki-db.service`; runs as UID/GID `1000:1000` with a read-only rootfs, all capabilities dropped, tmpfs for `/tmp` (512m) and `/wiki/.cache` (256m; Chromium/Puppeteer), and `Memory=1536m`/`PidsLimit=512`.
+  - Persists `/wiki/data` in named volume `wiki_data` (`:U`); reads non-secret config from `/etc/wiki/wiki.env` (including `DB_PASS_FILE=/run/secrets/db_password`) and mounts the `wiki-db-password` secret at `/run/secrets/db_password`; healthcheck hits `/usr/bin/curl ... http://127.0.0.1:3000/_ready` (120s start period, 300s unit start timeout for schema migrations).
+- **`wiki.env.tmpl`** — non-secret template for `/etc/wiki/wiki.env`: PostgreSQL connection (`DB_HOST=wiki-db`, `DB_PORT=5432`, `DB_USER=wiki`, `DB_NAME=wiki`, `DB_SCHEMA=wiki`, `DB_SSL=false`) and `DB_PASS_FILE=/run/secrets/db_password`, plus commented `ADMIN_EMAIL`/`ADMIN_PASS` for the first start only.
 - **`.env.tmpl`** — template for the Caddy secrets env file (`/etc/caddy/.env`).
 - **`pocket-id.env.tmpl`** — template for the non-secret Pocket ID runtime env file (`/etc/pocket-id/pocket-id.env`): `APP_URL=https://auth.altmann.it`, `TRUST_PROXY=172.19.0.2,fd19:7e57:0:1::2` (only the Caddy proxy's static IPv4/IPv6 addresses), `ENCRYPTION_KEY_FILE=/run/secrets/encryption_key`, and outbound analytics/version/icon/MDS calls disabled.
 
@@ -251,19 +265,21 @@ Rootful Podman reads quadlet files from `/etc/containers/systemd/` (not `/etc/qu
 
 ```sh
 # 1. Install config and quadlets
-install -d -m 755 /etc/caddy /etc/caddy/sites /etc/pocket-id /etc/invidious /etc/comet /etc/containers/systemd
+install -d -m 755 /etc/caddy /etc/caddy/sites /etc/pocket-id /etc/invidious /etc/comet /etc/wiki /etc/containers/systemd
 install -d -m 700 /etc/wg-portal /etc/wireguard
 install -m 644 Caddy/Caddyfile /etc/caddy/Caddyfile
-install -m 644 Caddy/sites/auth.conf Caddy/sites/searxng.conf Caddy/sites/invidious.conf Caddy/sites/comet.conf Caddy/sites/vpn.conf /etc/caddy/sites/   # production sites only; skip smoke-test examples
+install -m 644 Caddy/sites/auth.conf Caddy/sites/searxng.conf Caddy/sites/invidious.conf Caddy/sites/comet.conf Caddy/sites/vpn.conf Caddy/sites/wiki.conf /etc/caddy/sites/   # production sites only; skip smoke-test examples
 install -m 600 Caddy/quadlets/.env.tmpl /etc/caddy/.env   # then fill in INWX_* and CROWDSEC_* values
 install -m 644 Caddy/quadlets/pocket-id.env.tmpl /etc/pocket-id/pocket-id.env
 install -m 600 Caddy/quadlets/comet.env.tmpl /etc/comet/comet.env
 install -m 600 Caddy/quadlets/wg-portal-config.yml.tmpl /etc/wg-portal/config.yml
+install -m 600 Caddy/quadlets/wiki.env.tmpl /etc/wiki/wiki.env   # then fill temporary ADMIN_EMAIL/ADMIN_PASS for first start
 install -m 644 Caddy/quadlets/caddynet.network Caddy/quadlets/caddy.container \
   Caddy/quadlets/pocket-id.container Caddy/quadlets/searxng.container \
   Caddy/quadlets/invidious-db.container Caddy/quadlets/invidious-companion.container \
   Caddy/quadlets/invidious.container Caddy/quadlets/comet-db.container \
-  Caddy/quadlets/comet.container Caddy/quadlets/wg-portal.container \
+  Caddy/quadlets/comet.container Caddy/quadlets/wiki-db.container \
+  Caddy/quadlets/wiki.container Caddy/quadlets/wg-portal.container \
   /etc/containers/systemd/
 
 # 2. Store the Pocket ID encryption key as a Podman secret (never in .env or Git)
@@ -332,13 +348,21 @@ install -m 644 deploy/wireguard-nftables.service /etc/systemd/system/wireguard-n
 install -m 644 deploy/wireguard-sysctl.conf /etc/sysctl.d/90-wireguard.conf
 sysctl --system
 
+# 2f. Generate and store the Wiki.js database password as a Podman secret (never in Git)
+umask 077
+WIKI_DB_PW=$(openssl rand -hex 24)
+printf '%s' "$WIKI_DB_PW" > /tmp/wiki-db-password
+podman secret create --replace wiki-db-password /tmp/wiki-db-password
+shred -u /tmp/wiki-db-password
+unset WIKI_DB_PW
+
 # 3. Generate units and start (network -> upstreams/Caddy -> wg-portal; wg-portal
 #    starts after Caddy because it fetches Pocket ID OIDC discovery at startup)
 systemctl daemon-reload
 systemctl enable --now wireguard-nftables.service
 systemctl start caddynet-network.service pocket-id.service searxng.service \
   invidious-db.service invidious-companion.service invidious.service \
-  comet-db.service comet.service
+  comet-db.service comet.service wiki-db.service wiki.service
 systemctl start caddy.service
 systemctl start wg-portal.service
 ```
@@ -355,7 +379,7 @@ Quadlet behavior:
 
 Backups:
 
-- Back up the Podman secrets (`podman secret inspect --showsecret <name>`) and their state volumes somewhere safe: the Pocket ID encryption key (without it the encrypted Pocket ID data cannot be recovered), the `searxng_config` volume (generated `settings.yml` / `secret_key`), the Invidious secrets (`invidious-db-password`, `invidious-config`, `invidious-companion-key`) plus the `invidious_db_data` volume, the Comet secrets (`comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, `comet-public-api-token`) plus the `comet_db_data` and `comet_data` volumes, and the wg-portal secrets (`wg-portal-encryption-passphrase`, `wg-portal-session-secret`, `wg-portal-csrf-secret`, `wg-portal-admin-password`, `wg-portal-oidc-client-secret`) plus the `wg_portal_data` volume. The wg-portal encryption passphrase is immutable once keys are stored in SQLite; losing it makes the stored WireGuard keys unrecoverable. Do not put secrets in `.env`, Git, or shell history.
+- Back up the Podman secrets (`podman secret inspect --showsecret <name>`) and their state volumes somewhere safe: the Pocket ID encryption key (without it the encrypted Pocket ID data cannot be recovered), the `searxng_config` volume (generated `settings.yml` / `secret_key`), the Invidious secrets (`invidious-db-password`, `invidious-config`, `invidious-companion-key`) plus the `invidious_db_data` volume, the Comet secrets (`comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, `comet-public-api-token`) plus the `comet_db_data` and `comet_data` volumes, the wg-portal secrets (`wg-portal-encryption-passphrase`, `wg-portal-session-secret`, `wg-portal-csrf-secret`, `wg-portal-admin-password`, `wg-portal-oidc-client-secret`) plus the `wg_portal_data` volume, and the Wiki.js secret (`wiki-db-password`) plus the `wiki_db_data` and `wiki_data` volumes. The wg-portal encryption passphrase is immutable once keys are stored in SQLite; losing it makes the stored WireGuard keys unrecoverable. Do not put secrets in `.env`, Git, or shell history.
 
 Changing configuration / rotating secrets:
 
@@ -409,6 +433,25 @@ Peer connectivity checks (from an external client using the downloaded wg-quick 
 - `wg show` / `wg-quick up` handshake succeeds; `curl -4 https://vpn.altmann.it/app/` and `curl -6 https://vpn.altmann.it/app/` return `200` while connected (proves Caddy trusts the peer subnets).
 - `ping -4 10.8.0.1` and browsing over IPv4 work; `curl -4 https://ifconfig.me` shows the server IPv4. IPv6 egress works when the client has IPv6 and the server's stable/rotated IPv6 route is healthy.
 - Traffic from a client to a non-tunnel site is masqueraded on `eth0`; if it fails, inspect `nft list table inet wireguard`, forwarding sysctls, and `journalctl -u wg-portal`.
+
+### Wiki.js (wiki.altmann.it)
+
+Wiki.js runs at `https://wiki.altmann.it` with PostgreSQL 18 (`wiki-db`) and no Redis. `Caddy/sites/wiki.conf` proxies to `wiki:3000` and restricts `/_admin`, admin-only API prefixes, `/_terminal`, `/_scim`, and `/_mcp` to private ranges, the WireGuard peer subnets (`10.8.0.0/24`, `fd10:8::/64`), plus the home-admin IP allowlist; non-trusted clients get `403`. Wiki.js permissions remain the second layer. The database password lives in the `wiki-db-password` Podman secret (read via `DB_PASS_FILE`); `/etc/wiki/wiki.env` holds non-secret runtime settings plus the temporary first-boot admin seed.
+
+First-run setup (after starting `wiki-db.service` and `wiki.service` with the secrets from [First-time deployment](#first-time-deployment)):
+1. Open `https://wiki.altmann.it/` from the LAN/VPN or an allowlisted home-admin IP and sign in with the seeded admin from `ADMIN_EMAIL`/`ADMIN_PASS` in `/etc/wiki/wiki.env` (if unset, Wiki.js creates `admin@example.com` / `12345678`). Set the seed values before first start.
+2. In Administration → General, set the site hostname to `wiki.altmann.it`. Under Administration → Security, enable **Trust X-Forwarded-* Proxy Headers** so Wiki.js honors the `X-Forwarded-*` headers Caddy provides.
+3. Create Wiki.js groups `wiki-users` (read/write page rules, comments, uploads) and `wiki-admins` (include `manage:system`). Remove content-granting page rules from the default **Users** group so only mapped groups grant access.
+4. In Administration → Authentication, add a Pocket ID OIDC strategy: issuer `https://auth.altmann.it`, scopes `openid profile email groups`, discovery + PKCE, group mapping by name with `unassignMissingGroups` enabled, and Allow Registration on. Save the strategy and copy its exact callback URL `https://wiki.altmann.it/_api/auth/<strategy-uuid>/callback` (the strategy UUID is generated when the strategy is saved).
+5. In Pocket ID administration, create the user groups `wiki-users` and `wiki-admins`, then create a confidential OIDC client with custom client ID `wiki`, the exact callback URL from step 4, PKCE enabled, restricted to the `wiki-users` and `wiki-admins` Pocket ID groups. Copy the generated client secret into the Wiki.js OIDC strategy configuration only — it is stored in Wiki.js's database, not in a Podman secret or Git.
+6. Verify a `wiki-admins` user gets admin access via Pocket ID and a `wiki-users` user can log in and use the wiki. Only then remove `ADMIN_EMAIL`/`ADMIN_PASS` from `/etc/wiki/wiki.env`, restart `wiki.service`, disable local password login in Wiki.js, and delete or deactivate the seeded admin account.
+7. Break-glass recovery from the host (use `list-admins` to find accounts; `grant-admin` and `reset-password` take the account email):
+   ```sh
+   podman exec -it wiki node --no-experimental-webstorage backend/cli.ts list-admins
+   podman exec -it wiki node --no-experimental-webstorage backend/cli.ts grant-admin <email>
+   podman exec -it wiki node --no-experimental-webstorage backend/cli.ts reset-password <email>
+   ```
+8. MCP stays disabled in v1 (`/_mcp` is blocked at Caddy). Enabling it later is a follow-up that requires reviewing/removing the `/_api/oauth*` Caddy block (and the `shortcut:` on `/_api/system*`) so OAuth 2.1 connectors work.
 
 ### CrowdSec integration
 
@@ -479,9 +522,9 @@ net.core.wmem_max=2500000
 
 Run these on the host, in order. Assumes only the quadlets above are deployed and the CrowdSec agent is already installed on the host (from the "Crowdsec für SSH etc." work).
 
-1. Deploy and start, in dependency order: follow [First-time deployment](#first-time-deployment) exactly (including filling in `/etc/caddy/.env` and creating the Pocket ID, Invidious, Comet, and wg-portal Podman secrets and WireGuard NAT/sysctl files), then continue below.
+1. Deploy and start, in dependency order: follow [First-time deployment](#first-time-deployment) exactly (including filling in `/etc/caddy/.env` and creating the Pocket ID, Invidious, Comet, Wiki.js, and wg-portal Podman secrets and WireGuard NAT/sysctl files), then continue below.
 
-2. DNS at INWX: create A and AAAA records for `auth.altmann.it`, `searx.altmann.it`, `yt.altmann.it`, `comet.altmann.it`, and `vpn.altmann.it` (and any other production site hostnames): A → `<server public IPv4>` and AAAA → the server's stable public IPv6 address (on this host `2a01:4f8:c014:c23b::1`). Do not use the `smart-ipv6-rotator` random address for AAAA. Note that the wildcard `*.altmann.it` A record points elsewhere; explicit service A records override it (there is no wildcard AAAA record). Under the
+2. DNS at INWX: create A and AAAA records for `auth.altmann.it`, `searx.altmann.it`, `yt.altmann.it`, `comet.altmann.it`, `vpn.altmann.it`, and `wiki.altmann.it` (and any other production site hostnames): A → `<server public IPv4>` and AAAA → the server's stable public IPv6 address (on this host `2a01:4f8:c014:c23b::1`). Do not use the `smart-ipv6-rotator` random address for AAAA. Note that the wildcard `*.altmann.it` A record points elsewhere; explicit service A records override it (there is no wildcard AAAA record). Under the
    global `acme_dns inwx` config, issuance uses the DNS-01 challenge, so TLS works
    **without** port 80 open; but port 80/443 must be open for serving traffic on both IPv4 and IPv6
    (`ufw allow 80/tcp && ufw allow 443/tcp && ufw allow 443/udp`, with IPv6 enabled, or equivalent
@@ -619,7 +662,24 @@ podman secret ls   # includes the five wg-portal-* secrets
    - `wg-portal` uses host networking (`net=host`), has no published ports, runs read-only with only `CAP_NET_ADMIN`, and binds its UI to `172.19.0.1:8888` (not `0.0.0.0`). Its Prometheus listener stays on `127.0.0.1:8787`. The web UI is reachable only through Caddy at `vpn.altmann.it`, which returns 403 unless the client is in a private range, `10.8.0.0/24`/`fd10:8::/64`, or the home-admin IP allowlist.
    - wg-portal state lives in the `wg_portal_data` volume and is encrypted with `wg-portal-encryption-passphrase`; back up both. Host NAT rules and forwarding sysctls are managed outside the GitOps updater. Confirm a WireGuard handshake and full-tunnel egress from an external client after creating `wg0` and a peer in the portal.
 
-10. CrowdSec bouncer connectivity (container → host LAPI):
+10. Wiki.js checks:
+
+```sh
+podman healthcheck run wiki-db
+podman healthcheck run wiki
+podman inspect wiki --format 'health={{.State.Health.Status}} readonly={{.HostConfig.ReadonlyRootfs}} ports={{json .HostConfig.PortBindings}} user={{.Config.User}}'
+podman inspect wiki-db --format 'health={{.State.Health.Status}} readonly={{.HostConfig.ReadonlyRootfs}} ports={{json .HostConfig.PortBindings}} user={{.Config.User}}'
+curl -sS -o /dev/null -w 'wiki live=%{http_code}\n' https://wiki.altmann.it/_live    # expect 200
+curl -sS -o /dev/null -w 'wiki ready=%{http_code}\n' https://wiki.altmann.it/_ready  # expect 200
+podman secret ls   # includes wiki-db-password
+# From an external non-trusted IP: /_admin, /_api/groups, /_terminal, /_mcp must return 403; / and /login must return 200.
+# From LAN/VPN or an allowlisted home-admin IP: https://wiki.altmann.it/_admin loads.
+```
+
+   - `wiki-db` and `wiki` publish no host ports; only `caddy` publishes `80`, `443/tcp`, `443/udp`. They run as `70:70` and `1000:1000` respectively, read-only with all capabilities dropped, writable tmpfs/volumes as listed in the quadlet inventory.
+   - `wiki` uses PostgreSQL at `wiki-db:5432` with the password from the `wiki-db-password` secret (`DB_PASS_FILE=/run/secrets/db_password`). First startup runs schema migrations (allow up to the 300s unit start timeout); content lives in PostgreSQL and uploads in `wiki_data`. Complete the first-run setup in [Wiki.js (wiki.altmann.it)](#wikijs-wikialtmannit) before user onboarding.
+
+11. CrowdSec bouncer connectivity (container → host LAPI):
 
 ```sh
 cscli bouncers list                  # active caddy row (caddy or caddy@<ip>): "Last pull" must advance (~60s ticker)
@@ -628,7 +688,7 @@ podman logs caddy --since 5m 2>&1 | grep -E 'crowdsec.*(started|decision store p
 
    - Caddy's admin endpoint is disabled in the Caddyfile (`admin off`), so `caddy crowdsec ping` / `caddy crowdsec check` (which call the local admin API on `localhost:2019`) are intentionally unavailable. Use `cscli bouncers list` and the live ban test below instead.
 
-11. End-to-end ban test (proves the bouncer actually blocks). Ban your own workstation IP
+12. End-to-end ban test (proves the bouncer actually blocks). Ban your own workstation IP
     temporarily, expect an HTTP 403, then remove the decision (allow up to the ~60s ticker interval for removal to propagate):
 
 ```sh
@@ -637,7 +697,7 @@ curl -I https://auth.altmann.it/    # expect HTTP 403 Forbidden
 cscli decisions remove --ip <your-home-ip>
 ```
 
-12. Optional LAPI hardening check after step 11 passes: from an outside network confirm
+13. Optional LAPI hardening check after step 12 passes: from an outside network confirm
     port 8080 is not reachable (`nc -zv <server-ip> 8080` should fail).
 
 ## Automated image updates & host deployment (GitOps)
@@ -645,8 +705,8 @@ cscli decisions remove --ip <your-home-ip>
 `main` is the desired state and is always fully digest-pinned; the server polls it and reconciles:
 
 1. Upstream Caddy or module versions change → `trigger-image-build.yml` updates `refs.txt` and dispatches `docker-image.yml`, which builds, pushes, and pins the new image digest in the quadlets.
-2. Upstream Pocket ID / SearXNG / PostgreSQL / Invidious Companion / Comet / wg-portal images change → Dependabot opens a PR against `Caddy/quadlets/Containerfile`; after auto-merge, `sync-quadlet-images.yml` copies the new references into the `*.container` quadlets. Invidious's arm64 tag is updated manually in `Caddy/quadlets/Containerfile` when a new upstream build is needed, then synced with `scripts/quadlet-images.py`.
-3. On the server, `homelab-update.timer` runs `deploy/homelab-update.sh` every 30 minutes: fetch `main` → pull the exact pinned images (before touching any file) → copy managed files (`Caddyfile`, production site fragments, production quadlets) → restart only the services whose files changed (Invidious DB/companion/app and Comet DB/app order, other upstreams first, Caddy then wg-portal last) → verify (`systemctl is-active`, then the public health endpoints including `yt.altmann.it`, `comet.altmann.it`, and `vpn.altmann.it`). If verification fails, the previous files are restored, the affected services are restarted again (rollback), and the run exits non-zero.
+2. Upstream Pocket ID / SearXNG / PostgreSQL / Invidious Companion / Comet / Wiki.js / wg-portal images change → Dependabot opens a PR against `Caddy/quadlets/Containerfile`; after auto-merge, `sync-quadlet-images.yml` copies the new references into the `*.container` quadlets. Invidious's arm64 tag is updated manually in `Caddy/quadlets/Containerfile` when a new upstream build is needed, then synced with `scripts/quadlet-images.py`.
+3. On the server, `homelab-update.timer` runs `deploy/homelab-update.sh` every 30 minutes: fetch `main` → pull the exact pinned images (before touching any file) → run the wiki backup guard when `wiki-db.container`/`wiki.container` changed on an existing deployment → copy managed files (`Caddyfile`, production site fragments, production quadlets) → restart only the services whose files changed (Invidious DB/companion/app and Comet/Wiki.js DB-before-app order, other upstreams first, Caddy then wg-portal last) → verify (`systemctl is-active`, then the public health endpoints including `yt.altmann.it`, `comet.altmann.it`, `wiki.altmann.it` `/_live`+`/_ready`, and `vpn.altmann.it`). If verification fails, the previous files are restored, the affected services are restarted again (rollback), and the run exits non-zero. Wiki.js schema migrations are irreversible, so never rely on rollback for schema changes: restore the pre-upgrade dump plus the previous image instead.
 
 ### Installing the updater (one time)
 
@@ -665,12 +725,14 @@ systemctl start homelab-update.service            # deploy now instead of waitin
 journalctl -u homelab-update.service -e           # what the last run did (pulls, restarts, health, rollback)
 cat /etc/homelab/deployed-rev                     # revision currently deployed
 ls /etc/homelab/backup/                           # previous file states (newest 5 kept) for manual rollback
+ls /etc/homelab/wiki-dumps/                       # retained pre-upgrade Wiki.js DB dumps (mode 600)
 ```
 
 ### Notes and limitations
 
 - Changes to `deploy/homelab-update.sh` itself are not self-applied: after a commit that changes the updater script, reinstall it on the server (`install -m 755 deploy/homelab-update.sh /usr/local/bin/homelab-update.sh`) before the next run. Changes to managed config files and quadlets are applied automatically.
-- The updater only manages `Caddyfile`, the production site fragments (`auth.conf`, `searxng.conf`, `invidious.conf`, `comet.conf`, `vpn.conf`), and the production quadlets (`caddy.container`, `pocket-id.container`, `searxng.container`, `invidious-db.container`, `invidious-companion.container`, `invidious.container`, `comet-db.container`, `comet.container`, `wg-portal.container`, `caddynet.network`). It never touches `/etc/caddy/.env`, `/etc/pocket-id/`, `/etc/invidious/`, `/etc/comet/`, `/etc/wg-portal/`, `/etc/wireguard/`, Podman secrets, the Hetzner Cloud Firewall or any host firewall/nftables rules, CrowdSec, or sysctl settings. The `whoami`/`hello` smoke-test examples are deliberately not deployed.
+- The updater only manages `Caddyfile`, the production site fragments (`auth.conf`, `searxng.conf`, `invidious.conf`, `comet.conf`, `vpn.conf`, `wiki.conf`), and the production quadlets (`caddy.container`, `pocket-id.container`, `searxng.container`, `invidious-db.container`, `invidious-companion.container`, `invidious.container`, `comet-db.container`, `comet.container`, `wiki-db.container`, `wiki.container`, `wg-portal.container`, `caddynet.network`). It never touches `/etc/caddy/.env`, `/etc/pocket-id/`, `/etc/invidious/`, `/etc/comet/`, `/etc/wiki/`, `/etc/wg-portal/`, `/etc/wireguard/`, Podman secrets, the Hetzner Cloud Firewall or any host firewall/nftables rules, CrowdSec, or sysctl settings. The `whoami`/`hello` smoke-test examples are deliberately not deployed.
+- Wiki.js backup guard: when `wiki-db.container` or `wiki.container` differs from `main` on an existing deployment, `homelab-update.sh` dumps the database with `podman exec wiki-db pg_dump -U wiki -d wiki -Fc` to `/etc/homelab/wiki-dumps/` (mode `600`, retained and never pruned) before touching any managed file or restarting any service. If the dump fails or is empty the run aborts before any file changes; the guard is skipped only on a first deployment (no deployed `wiki-db.container` yet). Wiki.js schema migrations are irreversible, so never rely on updater rollback for schema changes: restore the pre-upgrade dump and the previous image instead.
 - A change to `caddynet.network` is never applied automatically (a bridge cannot be re-created while containers are attached). The run fails loudly instead and prints the manual steps. After installing the updated `caddynet.network`, run `systemctl daemon-reload` and recreate the network so the updater can continue.
 - GHCR access: the custom Caddy package is currently **public**, so the server pulls it anonymously. If you change it to private, either restore public visibility or store a read credential on the server:
   `podman login --authfile /etc/containers/auth.json ghcr.io -u <user>` with a classic PAT that has `read:packages`, then `chmod 600 /etc/containers/auth.json`. Without access the updater fails before changing anything.
@@ -680,9 +742,9 @@ ls /etc/homelab/backup/                           # previous file states (newest
 
 Caddy publishes `80/tcp`, `443/tcp`, and `443/udp` on both IPv4 (`0.0.0.0`) and IPv6 (`[::]`) in `Caddy/quadlets/caddy.container`. Upstream containers remain reachable only on `caddynet` with no published ports; Caddy terminates TLS and proxies them.
 
-For every production hostname, INWX has both an A record (stable public IPv4) and an AAAA record pointing to the server's **stable** public IPv6 address from its routed `/64` (on this host `2a01:4f8:c014:c23b::1`). The production AAAA records are `auth.altmann.it`, `searx.altmann.it`, `yt.altmann.it`, `comet.altmann.it`, and `vpn.altmann.it` (TTL 300). Never point AAAA at the `smart-ipv6-rotator` random address: that address rotates for outbound YouTube egress and is not an inbound endpoint.
+For every production hostname, INWX has both an A record (stable public IPv4) and an AAAA record pointing to the server's **stable** public IPv6 address from its routed `/64` (on this host `2a01:4f8:c014:c23b::1`). The production AAAA records are `auth.altmann.it`, `searx.altmann.it`, `yt.altmann.it`, `comet.altmann.it`, `vpn.altmann.it`, and `wiki.altmann.it` (TTL 300). Never point AAAA at the `smart-ipv6-rotator` random address: that address rotates for outbound YouTube egress and is not an inbound endpoint.
 
-The host must allow inbound 80/tcp, 443/tcp, and 443/udp for Caddy on both IPv4 and IPv6 (UFW with IPv6 enabled, or equivalent `ip6tables`/nftables rules), and inbound UDP `51820` on both IPv4 and IPv6 for the WireGuard tunnel (already allowed in the Hetzner Cloud Firewall). Caddy's `private_ranges` and explicit allowlist restrictions apply to IPv6 clients as well; the explicit home-admin allowlists in `Caddy/sites/auth.conf`, `Caddy/sites/comet.conf`, and `Caddy/sites/vpn.conf` include both the home IPv4 `/32` and home IPv6 `/128` entries, and the admin/VPN allowlists include the WireGuard peer subnets `10.8.0.0/24` and `fd10:8::/64`. Update the home entries if your ISP changes either address.
+The host must allow inbound 80/tcp, 443/tcp, and 443/udp for Caddy on both IPv4 and IPv6 (UFW with IPv6 enabled, or equivalent `ip6tables`/nftables rules), and inbound UDP `51820` on both IPv4 and IPv6 for the WireGuard tunnel (already allowed in the Hetzner Cloud Firewall). Caddy's `private_ranges` and explicit allowlist restrictions apply to IPv6 clients as well; the explicit home-admin allowlists in `Caddy/sites/auth.conf`, `Caddy/sites/comet.conf`, `Caddy/sites/vpn.conf`, and `Caddy/sites/wiki.conf` include both the home IPv4 `/32` and home IPv6 `/128` entries, and the admin/VPN allowlists include the WireGuard peer subnets `10.8.0.0/24` and `fd10:8::/64`. Update the home entries if your ISP changes either address.
 
 ## IPv6 rotation for YouTube
 
@@ -758,8 +820,9 @@ systemctl start caddy.service
 
 ## Security notes
 
-- DO NOT commit secrets. Keep `.env` local or use a secrets manager or Podman secrets. The Pocket ID encryption key lives only in the Podman secret `pocket-id-encryption-key`; back it up securely and never put it in `/etc/pocket-id/pocket-id.env` or Git. Invidious DB/config/companion secrets live only in Podman secrets (`invidious-db-password`, `invidious-config`, `invidious-companion-key`); `invidious_companion_key` must match the companion secret and be exactly 16 alphanumeric characters. Comet credentials live only in Podman secrets (`comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, `comet-public-api-token`); `/etc/comet/comet.env` contains only non-secret runtime configuration and is host-managed. wg-portal secrets live only in Podman secrets (`wg-portal-encryption-passphrase`, `wg-portal-session-secret`, `wg-portal-csrf-secret`, `wg-portal-admin-password`, `wg-portal-oidc-client-secret`); the host-managed `/etc/wg-portal/config.yml` contains no plaintext secrets and is rendered by wg-portal's environment substitution.
+- DO NOT commit secrets. Keep `.env` local or use a secrets manager or Podman secrets. The Pocket ID encryption key lives only in the Podman secret `pocket-id-encryption-key`; back it up securely and never put it in `/etc/pocket-id/pocket-id.env` or Git. Invidious DB/config/companion secrets live only in Podman secrets (`invidious-db-password`, `invidious-config`, `invidious-companion-key`); `invidious_companion_key` must match the companion secret and be exactly 16 alphanumeric characters. Comet credentials live only in Podman secrets (`comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, `comet-public-api-token`); `/etc/comet/comet.env` contains only non-secret runtime configuration and is host-managed. wg-portal secrets live only in Podman secrets (`wg-portal-encryption-passphrase`, `wg-portal-session-secret`, `wg-portal-csrf-secret`, `wg-portal-admin-password`, `wg-portal-oidc-client-secret`); the host-managed `/etc/wg-portal/config.yml` contains no plaintext secrets and is rendered by wg-portal's environment substitution. Wiki.js's database password lives only in the Podman secret `wiki-db-password` (mounted at `/run/secrets/db_password`, read via `DB_PASS_FILE`); `/etc/wiki/wiki.env` is host-managed and contains only non-secret runtime settings plus the temporary first-boot admin seed removed after OIDC verification; the Pocket ID OIDC client secret lives only in Wiki.js's database.
 - CrowdSec is used as the primary protective middleware by default for publicly available sites.
+- Wiki.js admin routes (`/_admin`, admin-only API prefixes, `/_terminal`, `/_scim`, `/_mcp`) are restricted at Caddy (`Caddy/sites/wiki.conf`) to private ranges, WireGuard peer subnets, plus the explicit home-admin IP allowlist, in addition to Wiki.js permissions. MCP is disabled in v1; enabling it later requires reviewing/removing the `/_api/oauth*` Caddy block (and the `shortcut:` on `/_api/system*`) so OAuth 2.1 connectors work.
 - The entire WireGuard portal (`Caddy/sites/vpn.conf`) is restricted at Caddy to private ranges, the WireGuard peer subnets (`10.8.0.0/24`, `fd10:8::/64`), and the explicit home-admin IP allowlist; all other clients receive `403`. Pocket ID OIDC is the intended login after initial setup; disable the local admin and hide the local login form only after verifying OIDC admin access.
 - Pocket ID's admin and initial-setup APIs are restricted to private client ranges, WireGuard peer subnets, plus an explicit home-admin IP allowlist at Caddy (`Caddy/sites/auth.conf`); use LAN/VPN or an allowlisted IP for administration. The explicit allowlist includes both the home IPv4 `/32` and IPv6 `/128` entries.
 - Comet's admin and configuration routes (`/admin*`, `/configure*`, `/<configure-link>/configure`) are likewise restricted to private client ranges, WireGuard peer subnets, plus the explicit home-admin IP allowlist at Caddy (`Caddy/sites/comet.conf`), in addition to their passwords. Use LAN/VPN or an allowlisted IP for administration; keep public API and health routes reachable. The explicit allowlist includes both the home IPv4 `/32` and IPv6 `/128` entries.
@@ -799,10 +862,16 @@ systemctl start caddy.service
 - If wg-portal starts but OIDC login fails, verify the Pocket ID client ID is `wg-portal` (or matches `auth.oidc[0].client_id`), the callback URL is exactly `https://vpn.altmann.it/api/v0/auth/login/pocket-id/callback`, the `wg-portal-oidc-client-secret` secret matches the Pocket ID client secret, and the user belongs to `vpn-users` or `vpn-admins` with those groups allowed on the Pocket ID client. wg-portal fetches OIDC discovery from `auth.altmann.it` at startup; it needs TLS/Caddy/Pocket ID reachable and will retry via `Restart=always`.
 - If WireGuard handshakes work but internet traffic does not, check `sysctl net.ipv4.ip_forward net.ipv6.conf.all.forwarding` (both must be `1`), `nft list table inet wireguard` (masquerade rules for `10.8.0.0/24` and `fd10:8::/64` out `eth0`), and `journalctl -u wireguard-nftables.service wg-portal`. Also confirm the client's AllowedIPs is `0.0.0.0/0, ::/0` and the portal interface `wg0` is bound to UDP `51820` on both families. The host directory `/etc/wireguard` holds only the generated/installed NAT script and rules; peers/interfaces live in the `wg_portal_data` volume.
 
+### Wiki.js
+
+- If `https://wiki.altmann.it/` returns 502 or its healthcheck fails, verify `wiki-db` and `wiki` are healthy (`podman inspect wiki-db wiki --format '{{.Name}} {{.State.Health.Status}}'`), `/etc/wiki/wiki.env` exists with mode `600`, and the `wiki-db-password` Podman secret exists. Check `podman logs wiki wiki-db`; database connection errors usually mean the secret password and the initialized PostgreSQL role do not match, or `DB_PASS_FILE`/`/run/secrets/db_password` is missing. First startup runs schema migrations; allow up to the 300s unit start timeout.
+- If `/_admin` or another admin route returns 403 from Caddy, the client is outside private ranges, the WireGuard peer subnets, or the home-admin allowlist; connect from LAN/VPN or update the allowlist in `Caddy/sites/wiki.conf` and restart Caddy. If Pocket ID OIDC login fails, verify the client ID is `wiki`, the callback in Pocket ID exactly matches `https://wiki.altmann.it/_api/auth/<strategy-uuid>/callback` from the saved Wiki.js strategy, the user belongs to `wiki-users` or `wiki-admins` and those groups are allowed on the Pocket ID client, and `Trust X-Forwarded-* Proxy Headers` is enabled in Wiki.js.
+- If `homelab-update.service` fails with `wiki backup guard: pg_dump failed...` or `...empty dump`, the wiki database was unreachable or produced no output; the run aborted before changing any file. Fix `wiki-db` and rerun `systemctl start homelab-update.service`. For recovery from a bad upgrade, stop `wiki.service`, restore the latest `/etc/homelab/wiki-dumps/wiki-*.dump` into `wiki-db` (`pg_restore`), reinstall the previous pinned `wiki.container`, then `systemctl daemon-reload` and start `wiki-db.service wiki.service`.
+
 ### GitOps updater
 
 - If `homelab-update.service` fails with an image pull error for `ghcr.io/markaltmann/home-lab/...`, the GHCR package is private and the server has no read credential — see the GHCR access note in the [GitOps section](#automated-image-updates--host-deployment-gitops).
-- If a deployment was rolled back, the failure reason is in `journalctl -u homelab-update.service` (the lines before "rolling back"). The server keeps running the previous, still-pinned revision until you retry; fix the cause and run `systemctl start homelab-update.service`.
+- If a deployment was rolled back, the failure reason is in `journalctl -u homelab-update.service` (the lines before "rolling back"). The server keeps running the previous, still-pinned revision until you retry; fix the cause and run `systemctl start homelab-update.service`. Rollback does not undo Wiki.js schema migrations; restore the pre-upgrade dump and previous image if a Wiki.js upgrade breaks.
 
 ## Contributing
 
