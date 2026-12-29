@@ -12,7 +12,7 @@
 FROM ghcr.io/markaltmann/home-lab/caddy:latest@sha256:949be7a92461258120083d25fe497175b3ac6f6c0af3e32d44b62caaae676909
 
 # quadlet: pocket-id.container
-FROM ghcr.io/pocket-id/pocket-id:v3.3.0@sha256:61e663242502fd0db1207219b3837ac08e6cfa3b82c5391b22852a5fd758aa75
+FROM ghcr.io/pocket-id/pocket-id:v3.5.0@sha256:020da8d8b8c851c068fde0aa57940dd4cf85570d0970288fe6b838870b54b72b
 
 # quadlet: searxng.container
 FROM docker.io/searxng/searxng:2026.12.23-83df62b08@sha256:12a3ae4fb007c08a874606c05d9ba6d1a54e071c7dd1774c7929b3a4e53c8464
