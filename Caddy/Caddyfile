@@ -5,7 +5,7 @@
 	acme_dns inwx {
 		username "{$INWX_USERNAME}"
 		password "{$INWX_PASSWORD}"
-		#shared_secret "{$INWX_SHARED_SECRET}"
+		shared_secret "{$INWX_SHARED_SECRET}"
 		#endpoint_url "{$INWX_ENDPOINT_URL}" # Standard is the Prod Instance
 	}
 	# Crowdsec Provider. Get the key from the console
@@ -29,6 +29,7 @@
 		dns inwx {
 			username "{$INWX_USERNAME}"
 			password "{$INWX_PASSWORD}"
+			shared_secret "{$INWX_SHARED_SECRET}"
 		}
 		propagation_delay {args[0]}
 		propagation_timeout 2m
