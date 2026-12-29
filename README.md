@@ -445,11 +445,11 @@ First-run setup (after starting `wiki-db.service` and `wiki.service` with the se
 4. In Administration → Authentication, add a Pocket ID OIDC strategy: issuer `https://auth.altmann.it`, scopes `openid profile email groups`, discovery + PKCE, group mapping by name with `unassignMissingGroups` enabled, and Allow Registration on. Save the strategy and copy its exact callback URL `https://wiki.altmann.it/_api/auth/<strategy-uuid>/callback` (the strategy UUID is generated when the strategy is saved).
 5. In Pocket ID administration, create the user groups `wiki-users` and `wiki-admins`, then create a confidential OIDC client with custom client ID `wiki`, the exact callback URL from step 4, PKCE enabled, restricted to the `wiki-users` and `wiki-admins` Pocket ID groups. Copy the generated client secret into the Wiki.js OIDC strategy configuration only — it is stored in Wiki.js's database, not in a Podman secret or Git.
 6. Verify a `wiki-admins` user gets admin access via Pocket ID and a `wiki-users` user can log in and use the wiki. Only then remove `ADMIN_EMAIL`/`ADMIN_PASS` from `/etc/wiki/wiki.env`, restart `wiki.service`, disable local password login in Wiki.js, and delete or deactivate the seeded admin account.
-7. Break-glass recovery from the host (use `list-admins` to find accounts; `grant-admin` and `reset-password` take the account email):
+7. Break-glass recovery from the host (`list-admins` lists only accounts holding `manage:system`, not arbitrary accounts; `grant-admin` and `reset-password` take the account email via `--email`):
    ```sh
    podman exec -it wiki node --no-experimental-webstorage backend/cli.ts list-admins
-   podman exec -it wiki node --no-experimental-webstorage backend/cli.ts grant-admin <email>
-   podman exec -it wiki node --no-experimental-webstorage backend/cli.ts reset-password <email>
+   podman exec -it wiki node --no-experimental-webstorage backend/cli.ts grant-admin --email <email>
+   podman exec -it wiki node --no-experimental-webstorage backend/cli.ts reset-password --email <email>
    ```
 8. MCP stays disabled in v1 (`/_mcp` is blocked at Caddy). Enabling it later is a follow-up that requires reviewing/removing the `/_api/oauth*` Caddy block (and the `shortcut:` on `/_api/system*`) so OAuth 2.1 connectors work.
 
