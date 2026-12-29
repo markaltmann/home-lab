@@ -23,8 +23,9 @@ PodmanArgs=--mac-address=02:19:00:00:00:13
 ReadOnly=true
 ReadOnlyTmpfs=true
 # Chromium/Puppeteer scratch space; ReadOnlyTmpfs covers /run and /dev/shm.
+# Do NOT mount a tmpfs over /wiki/.cache: the image bakes chrome-headless-shell
+# there (PUPPETEER_CACHE_DIR=/wiki/.cache/puppeteer) and skips runtime download.
 Tmpfs=/tmp:rw,size=512m,mode=1777
-Tmpfs=/wiki/.cache:rw,size=256m,mode=1777
 # Upstream image runs as node (UID/GID 1000).
 User=1000
 Group=1000
