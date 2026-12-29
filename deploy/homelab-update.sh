@@ -11,7 +11,8 @@
 #
 # Managed (overwritten) on the server:
 #   Caddy/Caddyfile                   -> /etc/caddy/Caddyfile
-#   Caddy/sites/auth.conf, searxng.conf, invidious.conf, comet.conf, vpn.conf
+#   Caddy/sites/auth.conf, searxng.conf, invidious.conf, comet.conf, vpn.conf,
+#               wiki.conf
 #                                     -> /etc/caddy/sites/
 #   Caddy/quadlets/caddy.container,
 #             pocket-id.container,
@@ -21,10 +22,12 @@
 #             invidious.container,
 #             comet-db.container,
 #             comet.container,
+#             wiki-db.container,
+#             wiki.container,
 #             wg-portal.container          -> /etc/containers/systemd/
 # Never touched: /etc/caddy/.env, /etc/pocket-id/, /etc/invidious/, /etc/comet/,
-# /etc/wg-portal/, /etc/wireguard/, Podman secrets, firewall/nftables,
-# CrowdSec, sysctl (host-managed).
+# /etc/wiki/, /etc/wg-portal/, /etc/wireguard/, Podman secrets,
+# firewall/nftables, CrowdSec, sysctl (host-managed).
 #
 # Install (see README.md "Automated image updates & host deployment"):
 #   install -m 755 deploy/homelab-update.sh /usr/local/bin/homelab-update.sh
@@ -50,6 +53,10 @@ BACKUP_ROOT="$STATE_DIR/backup"
 LOCK_FILE="$STATE_DIR/update.lock"
 KEEP_BACKUPS=5
 
+# Pre-upgrade wiki database dumps (custom pg_dump format). Not pruned: each
+# 3.x upgrade is rare and the spec requires retaining pre-upgrade dumps.
+WIKI_DUMP_DIR="$STATE_DIR/wiki-dumps"
+
 # Production services managed by this script (whoami/hello are smoke-test
 # examples and are deliberately not deployed).
 NETWORK_QUADLET="caddynet.network"
@@ -62,9 +69,11 @@ CONTAINER_QUADLETS=(
   invidious.container
   comet-db.container
   comet.container
+  wiki-db.container
+  wiki.container
   wg-portal.container
 )
-SITES=(auth.conf searxng.conf invidious.conf comet.conf vpn.conf)
+SITES=(auth.conf searxng.conf invidious.conf comet.conf vpn.conf wiki.conf)
 
 # HTTP health checks after any restart ("<url> <expected status>").
 HEALTH_CHECKS=(
@@ -76,6 +85,8 @@ HEALTH_CHECKS=(
   # Unauthenticated companion API must be rejected (proves the /companion/* route).
   "https://yt.altmann.it/companion/youtubei/v1/player 401"
   "https://comet.altmann.it/health 200"
+  "https://wiki.altmann.it/_live 200"
+  "https://wiki.altmann.it/_ready 200"
   # wg-portal redirects / -> /app; /app/ serves the SPA and returns 200.
   "https://vpn.altmann.it/app/ 200"
 )
@@ -174,6 +185,44 @@ podman_pull() { # image_ref
   fi
 }
 
+# True when a wiki unit change is pending on an EXISTING deployment: a
+# deployed wiki-db.container exists and either wiki quadlet differs from main.
+# On a first deployment there is no database to protect, so the guard skips.
+wiki_units_changed() {
+  [ -e "$ETC_SYSTEMD_DIR/wiki-db.container" ] || return 1
+  local q
+  for q in wiki-db.container wiki.container; do
+    if ! cmp -s "$repo_quadlets/$q" "$ETC_SYSTEMD_DIR/$q"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Dump the wiki database before any wiki unit file is changed or restarted.
+# Wiki.js runs irreversible schema migrations at startup, so the rollback path
+# cannot undo an upgrade — this dump is the only recovery point. Fails the
+# whole deployment (before touching any managed file) when the dump fails or
+# is empty; a temporarily unavailable database must abort, never skip.
+wiki_backup_guard() {
+  local dump_file
+  mkdir -p "$WIKI_DUMP_DIR"
+  chmod 700 "$WIKI_DUMP_DIR"
+  dump_file="$WIKI_DUMP_DIR/wiki-$(date -u +%Y%m%dT%H%M%SZ).dump"
+  log "wiki backup guard: dumping wiki database to $dump_file"
+  if ! podman exec wiki-db pg_dump -U wiki -d wiki -Fc > "$dump_file.tmp"; then
+    rm -f "$dump_file.tmp"
+    die "wiki backup guard: pg_dump failed (is wiki-db running?); aborting before any file changes"
+  fi
+  if [ ! -s "$dump_file.tmp" ]; then
+    rm -f "$dump_file.tmp"
+    die "wiki backup guard: pg_dump produced an empty dump; aborting before any file changes"
+  fi
+  chmod 600 "$dump_file.tmp"
+  mv "$dump_file.tmp" "$dump_file"
+  log "wiki backup guard: dump ok ($(stat -c %s "$dump_file") bytes)"
+}
+
 main() {
   mkdir -p "$STATE_DIR" "$ETC_CADDY_DIR/sites" "$ETC_SYSTEMD_DIR" "$BACKUP_ROOT"
   exec 9>"$LOCK_FILE"
@@ -225,6 +274,12 @@ main() {
     fi
   done
 
+  # Wiki.js upgrades run irreversible schema migrations at startup. Dump and
+  # verify the wiki database BEFORE any managed file change or restart.
+  if wiki_units_changed; then
+    wiki_backup_guard
+  fi
+
   # 2. Backup current deployed files, then install the new ones.
   # mktemp keeps the dir unique: two runs starting in the same second must
   # never share a backup dir, or the later run's rollback could restore the
@@ -273,6 +328,7 @@ main() {
   for unit in pocket-id.service searxng.service \
       invidious-db.service invidious-companion.service invidious.service \
       comet-db.service comet.service \
+      wiki-db.service wiki.service \
       caddy.service wg-portal.service; do
     case " ${changed[*]} " in
       *" $unit "*) ordered+=("$unit") ;;
