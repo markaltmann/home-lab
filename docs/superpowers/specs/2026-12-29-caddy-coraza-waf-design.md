@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-29
 **Status:** Approved approach: Coraza embedded in the custom Caddy image, starting in detection-only mode.
-**Feature ticket:** To be linked after issue creation.
+**Feature ticket:** https://github.com/markaltmann/home-lab/issues/88
 
 ## Intent and why
 
