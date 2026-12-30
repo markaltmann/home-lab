@@ -34,6 +34,14 @@
       "skillPath": "skills/docker-security/SKILL.md",
       "source": "pluginagentmarketplace/custom-plugin-docker",
       "sourceType": "github"
+    },
+    "excalidraw-diagram-generator": {
+      "commit": "ea868734db309b254d2aad21a2e6bc04b71f2304",
+      "computedHash": "92f0577c08dede6615ec5c9260aae9a41ded67803f1591425601488654f8a890",
+      "installMode": "copy",
+      "skillPath": "skills/excalidraw-diagram-generator/SKILL.md",
+      "source": "github/awesome-copilot",
+      "sourceType": "github"
     }
   },
   "version": 2
