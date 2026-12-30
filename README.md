@@ -28,6 +28,7 @@ Quick links:
   - [Quadlet inventory](#quadlet-inventory)
   - [First-time deployment](#first-time-deployment)
   - [Post-deployment notes](#post-deployment-notes)
+  - [Comet (comet.altmann.it)](#comet-cometaltmannit)
   - [WireGuard VPN (wg-portal)](#wireguard-vpn-wg-portal)
   - [Wiki.js (wiki.altmann.it)](#wikijs-wikialtmannit)
   - [CrowdSec integration](#crowdsec-integration)
@@ -65,7 +66,7 @@ Per-service details:
 - **Pocket ID** (`Caddy/sites/auth.conf` → `pocket-id:1411`): `/api/admin/*` and the initial admin setup API (`/api/signup/setup`) are restricted to private network ranges (LAN/VPN), WireGuard peer subnets (`10.8.0.0/24`, `fd10:8::/64`), plus an explicit home-admin IP allowlist, while sign-in and OIDC endpoints remain public. The admin UI and initial setup must therefore be completed from the LAN/VPN or an allowlisted IP. Caddy sends the real client IP in `X-Forwarded-For` and overwrites `X-Real-IP`, matching Pocket ID's `TRUST_PROXY=172.19.0.2,fd19:7e57:0:1::2` setting for the Caddy container.
 - **SearXNG** (`Caddy/sites/searxng.conf` → `searxng:8080`): runs the upstream SearXNG image (not a Chainguard/Docker hardened image; Docker Hardened Images only publishes a `searxng` package, not a container image), pinned by tag and digest and hardened at runtime via its quadlet.
 - **Invidious** (`Caddy/sites/invidious.conf` → `invidious:3000`, `/companion/*` → `invidious-companion:8282`): the app uses PostgreSQL (`invidious-db`), persists complementary data in named volumes, and reads its full runtime configuration (including secrets) from the Podman secret `invidious-config` mounted at `/run/secrets/config.yml`. `force_resolve: ipv6` is enabled so upstream YouTube requests use IPv6 and benefit from host-side IPv6 rotation. Administrator settings (`admins`, site toggles, default home/feed menu) are configured durably in `/etc/invidious/config.yml`; after editing, refresh the secret (`podman secret create --replace invidious-config /etc/invidious/config.yml`) and restart `invidious.service`, because the read-only container cannot persist admin-page writes to `config/config.yml`.
-- **Comet** (`Caddy/sites/comet.conf` → `comet:8000`): exposes the Stremio add-on and Torznab indexer API. Its admin and configuration routes (`/admin*`, `/configure*`, and `/<configure-link>/configure`) are restricted at Caddy to private network ranges (LAN/VPN), WireGuard peer subnets (`10.8.0.0/24`, `fd10:8::/64`), plus the explicit home-admin IP allowlist, in addition to their Comet passwords; `/health`, Stremio manifests, and `/s/<token>/*` API routes remain public. It uses PostgreSQL (`comet-db`), persists application data and database state in named volumes, and reads non-secret runtime settings from `/etc/comet/comet.env` plus secrets from the Podman secrets `comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, and `comet-public-api-token`.
+- **Comet** (`Caddy/sites/comet.conf` → `comet:8000`): exposes the Stremio add-on and Torznab indexer API. Its admin and configuration routes (`/admin*`, `/configure*`, and `/<configure-link>/configure`) are restricted at Caddy to private network ranges (LAN/VPN), WireGuard peer subnets (`10.8.0.0/24`, `fd10:8::/64`), plus the explicit home-admin IP allowlist, in addition to their Comet passwords; `/health`, Stremio manifests, and `/s/<token>/*` API routes remain public. It uses PostgreSQL (`comet-db`), persists application data and database state in named volumes, and reads non-secret runtime settings from `/etc/comet/comet.env` plus secrets from the Podman secrets `comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, and `comet-public-api-token`. See [Comet (comet.altmann.it)](#comet-cometaltmannit).
 - **WireGuard VPN** (`Caddy/sites/vpn.conf` → `172.19.0.1:8888`): `wg-portal` runs with host networking to manage the host's `wg0` interface directly (`10.8.0.1/24`, `fd10:8::1/64`) and serve WireGuard on UDP `51820`. Its UI binds only to the `caddynet` gateway `172.19.0.1:8888`, and the entire `vpn.altmann.it` site is restricted at Caddy to private ranges, WireGuard peer ranges (`10.8.0.0/24`, `fd10:8::/64`), and the home-admin IP allowlist. Authentication uses Pocket ID OIDC (`vpn-users`/`vpn-admins` groups); peers use full-tunnel `AllowedIPs = 0.0.0.0/0, ::/0` with host-side NAT masquerading for both peer subnets out `eth0`. Secrets live in Podman secrets and non-secret config in `/etc/wg-portal/config.yml` (template `Caddy/quadlets/wg-portal-config.yml.tmpl`). See [WireGuard VPN (wg-portal)](#wireguard-vpn-wg-portal).
 - **Wiki.js** (`Caddy/sites/wiki.conf` → `wiki:3000`): PostgreSQL-backed (`wiki-db`, no Redis) with digest-pinned images and a read-only rootfs plus writable `wiki_data`/`wiki_db_data` volumes and tmpfs. The database password lives in the Podman secret `wiki-db-password`, mounted at `/run/secrets/db_password` and read via `DB_PASS_FILE`. Admin routes (`/_admin`, admin-only API prefixes except public `GET /_api/system/flags`, `/_terminal`, `/_scim`) are restricted at Caddy to private ranges, WireGuard peer ranges, plus the home-admin IP allowlist, with Wiki.js permissions as the second layer. MCP and its OAuth 2.1 routes are public for signed-in wiki users; SCIM stays disabled and blocked. See [Wiki.js (wiki.altmann.it)](#wikijs-wikialtmannit).
 
@@ -398,6 +399,31 @@ First admin setup:
 Migrating from the old compose stack:
 
 - Stop/remove the compose containers and `caddy_caddynet` network first (it uses the same `172.19.0.0/16` subnet), then seed the `caddy_data`/`caddy_config` volumes from `Caddy/data`/`Caddy/config` to keep existing certificates.
+
+### Comet (comet.altmann.it)
+
+Comet provides a Stremio add-on and Torznab indexer at `https://comet.altmann.it`. `Caddy/sites/comet.conf` proxies it to `comet:8000` (with CrowdSec); the service stores state in PostgreSQL (`comet-db:5432`) and persists `/app/data` in `comet_data`. Neither container publishes host ports. `comet` runs read-only as `65532:65532` with a 64 MB `/tmp` tmpfs and a 1 GB memory limit; `comet-db` runs as `70:70` with PostgreSQL 18 in `comet_db_data`.
+
+Access control:
+- Public: `/health` (returns `{"status":"ok"}`) and token-prefixed Stremio/Torznab API paths under `/s/<token>/...`.
+- Trusted networks only: `/admin*`, `/configure*`, and `/<configure-link>/configure` return `403` outside private ranges, the WireGuard peer subnets (`10.8.0.0/24`, `fd10:8::/64`), and the home-admin IP allowlist. Admin and configuration pages also require their Comet passwords. `/` redirects to `/configure`.
+- The token-prefixed configure route `/s/<token>/configure` asks for the configure password but is reachable to anyone holding the token; treat `comet-public-api-token` as a secret because it is part of the public Stremio/Torznab URLs.
+
+Configuration and use (from LAN/VPN or an allowlisted home-admin IP):
+1. Open `https://comet.altmann.it/configure` and sign in with `CONFIGURE_PAGE_PASSWORD` from `comet-configure-password`. After saving settings, the page generates the Stremio install/copy link: `stremio://comet.altmann.it/s/<token>/<b64config>/manifest.json` for a custom configuration, or `https://comet.altmann.it/s/<token>/manifest.json` for the default configuration. There is no root `/manifest.json` because the `PUBLIC_API_TOKEN` path prefix `/s/<token>` is enabled.
+2. Open `https://comet.altmann.it/admin` and sign in with `ADMIN_DASHBOARD_PASSWORD` from `comet-admin-password` for the dashboard metrics/logs and background-subsystem status.
+3. For Sonarr/Radarr/Prowlarr, add a Torznab indexer at `https://comet.altmann.it/s/<token>/torznab/api` (token from `comet-public-api-token`); a capabilities check is `?t=caps`.
+
+Non-secret settings live in `/etc/comet/comet.env` (template `Caddy/quadlets/comet.env.tmpl`): public base URL, PostgreSQL mode, single-worker limits, disabled optional subsystems, and the initial public scrapers. The container is read-only, so edits in the web UI are not written back to `/etc/comet/comet.env`; edit the host file and restart `comet.service`. Keep `FASTAPI_WORKERS=1` and `EXECUTOR_MAX_WORKERS=1` on this host, and enable optional subsystems (`BACKGROUND_SCRAPER_ENABLED`, `DMM_INGEST_ENABLED`, `COMETNET_ENABLED`, `ANIME_MAPPING_ENABLED`, `PROXY_DEBRID_STREAM`) or private scrapers only after checking memory/CPU impact.
+
+The Comet container receives its credentials only as Podman secrets:
+- `comet-db-password` → `comet-db` `POSTGRES_PASSWORD_FILE`
+- `comet-db-url` → `comet` `DATABASE_URL` (`comet:<password>@comet-db:5432/comet`)
+- `comet-admin-password` → `ADMIN_DASHBOARD_PASSWORD`
+- `comet-configure-password` → `CONFIGURE_PAGE_PASSWORD`
+- `comet-public-api-token` → `PUBLIC_API_TOKEN`
+
+Change a setting by editing `/etc/comet/comet.env` or replacing the relevant secret with `podman secret create --replace <name> <file>` (no trailing newline), then `systemctl restart comet.service` (and `comet-db.service` if the database password changed). Rotating `comet-public-api-token` changes every `/s/<token>/...` URL, so update Stremio and Torznab clients afterwards. Changing `comet-db-password` on an existing database also requires updating the PostgreSQL role and recreating `comet-db-url` with the same password. Back up all five Comet secrets together with the `comet_db_data` and `comet_data` volumes. See [Troubleshooting](#troubleshooting) → Comet for recovery checks.
 
 ### WireGuard VPN (wg-portal)
 
