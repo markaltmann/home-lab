@@ -24,13 +24,13 @@ new_fixture() { # name
   mkdir -p "$SDIR/seed/Caddy/sites" "$SDIR/seed/Caddy/quadlets"
   printf '{\n\tadmin off\n}\n' > "$SDIR/seed/Caddy/Caddyfile"
   local s
-  for s in auth searxng invidious comet vpn wiki; do
+  for s in auth searxng invidious comet vpn wiki todo; do
     printf '# %s rev1\n' "$s" > "$SDIR/seed/Caddy/sites/$s.conf"
   done
   printf '[Network]\nNetworkName=caddynet\n' > "$SDIR/seed/Caddy/quadlets/caddynet.network"
   local n=0 q
   for q in caddy pocket-id searxng invidious-db invidious-companion invidious \
-      comet-db comet wiki-db wiki wg-portal; do
+      comet-db comet wiki-db wiki vikunja-db vikunja wg-portal; do
     n=$((n + 1))
     printf '[Container]\nImage=stub:%s\n' "$n" > "$SDIR/seed/Caddy/quadlets/$q.container"
   done
@@ -172,7 +172,7 @@ fi
 [ "$(count_validate)" -eq 1 ] || fail "scenario 2: guard did not attempt validation"
 assert_rev1_file Caddy/Caddyfile "$SDIR/etc/caddy/Caddyfile"
 s=""
-for s in auth searxng invidious comet vpn wiki; do
+for s in auth searxng invidious comet vpn wiki todo; do
   assert_rev1_file "Caddy/sites/$s.conf" "$SDIR/etc/caddy/sites/$s.conf"
 done
 assert_no_restarts "scenario 2"

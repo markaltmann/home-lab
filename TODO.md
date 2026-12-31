@@ -57,8 +57,16 @@ Repository work (pinned `coraza-caddy` module + embedded CRS 4.31.0, updater Cad
 - [x] Triggered a simulated image update (changed deployed `wiki.container` + rewound `deployed-rev`) and confirmed the guard wrote a 392 KB dump under `/etc/homelab/wiki-dumps/` (mode 600) before restarting, then restored the unit and re-ran healthy; ran a restore drill into scratch DB `wiki_restore_test` (`pg_restore` recovered the page, 3 history versions, 2 comments, asset, users, and site config), then dropped it.
 - [x] Back up `wiki_db_data`, `wiki_data`, and the `wiki-db-password` secret off-host. Covered by the validated Hetzner server backups; a separate Synology backup job is in planning.
 
+## Vikunja
+
+- [ ] Create the INWX A (`91.98.42.83`) and AAAA (`2a01:4f8:c014:c23b::1`) records for `todo.altmann.it`; never point AAAA at the rotating IPv6 address.
+- [ ] Create the Pocket ID group `vikunja-users` and the confidential OIDC client `vikunja` (callback `https://todo.altmann.it/auth/openid/pocketid`, PKCE off); create the Podman secrets `vikunja-db-password`, `vikunja-service-secret`, and `vikunja-oidc-client-secret` (no trailing newlines) and install `/etc/vikunja/vikunja.env` from `Caddy/quadlets/vikunja.env.tmpl`.
+- [ ] Install `vikunja-db.container`/`vikunja.container`/`todo.conf`, reinstall the updated `/usr/local/bin/homelab-update.sh` (the updater does not self-update), then `daemon-reload` and start `vikunja-db.service vikunja.service` (or let the updater deploy them).
+- [ ] Verify `/health` returns 200 through Caddy; Pocket ID login works for a `vikunja-users` member and is rejected for a non-member; local registration/password login are disabled (`/api/v1/register` → 404); from an external (non-trusted) IP `/admin` and `/api/v1/admin/overview` return 403 while `/` and `/health` return 200; `vikunja-db`/`vikunja` publish no host ports; an attachment persists across a `vikunja.service` restart.
+- [ ] Exercise the backup guard with a simulated image update (changed `vikunja.container` + rewound deployed-rev): a dump must land under `/etc/homelab/vikunja-dumps/` (mode 600) before the restart; run a restore drill (`pg_restore` into a scratch database) and drop it. The guard covers the database only — back up `vikunja_db_data`, `vikunja_files`, and the three `vikunja-*` secrets off-host together, and restore DB + files + previous image pin together after a bad upgrade (Vikunja migrations are irreversible; updater rollback restores files only).
+
 ## GitOps / PostgreSQL upgrades
 
 - [x] Prevent automatic PostgreSQL major upgrades (2026-12-31 incident): restored `comet-db`/`wiki-db` PostgreSQL 18 and `invidious-db` PostgreSQL 17 pins, made Dependabot ignore semver-major `library/postgres` updates, added an updater preflight refusal for DB major changes before pulling or touching files, and documented the manual dump/restore procedure in README "PostgreSQL major upgrades".
 - [x] Verified 2026-12-31 after the fix reached `main` and the updated `/usr/local/bin/homelab-update.sh` was installed: `homelab-update.timer` is active and updater runs recorded revisions without changing the DB images.
-- [ ] Perform the manual PostgreSQL major upgrades (`comet-db`/`wiki-db` 18 → 19, `invidious-db` 17 → 19) when desired, using a fresh volume per the README procedure and keeping the old volume until verified.
+- [ ] Perform the manual PostgreSQL major upgrades (`comet-db`/`wiki-db`/`vikunja-db` 18 → 19, `invidious-db` 17 → 19) when desired, using a fresh volume per the README procedure and keeping the old volume until verified.

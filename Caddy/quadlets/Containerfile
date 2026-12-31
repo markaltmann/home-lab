@@ -38,6 +38,12 @@ FROM docker.io/library/postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299b
 # quadlet: wiki.container
 FROM docker.io/requarks/wiki:3.13.0@sha256:6932e9cb0fb56efb8cbcfa108ff4fb624eff4affaf245073ca26dabb0a85b1a7
 
+# quadlet: vikunja-db.container
+FROM docker.io/library/postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+
+# quadlet: vikunja.container
+FROM docker.io/vikunja/vikunja:2.9.1@sha256:16a1048ae97df4a591b5f58e7481445c96a1fbc66bf63c0d76533259612f200a
+
 # quadlet: wg-portal.container
 FROM docker.io/wgportal/wg-portal:v2.4.0@sha256:b5f636d4eb8c4fb5e5d37f53ac5d582fdc8cb100fa714758b16062a7b1708f5a
 

@@ -22,19 +22,20 @@ new_fixture() { # name
   mkdir -p "$SDIR/seed/Caddy/sites" "$SDIR/seed/Caddy/quadlets"
   printf '{\n\tadmin off\n}\n' > "$SDIR/seed/Caddy/Caddyfile"
   local s
-  for s in auth searxng invidious comet vpn wiki; do
+  for s in auth searxng invidious comet vpn wiki todo; do
     printf '# %s rev1\n' "$s" > "$SDIR/seed/Caddy/sites/$s.conf"
   done
   printf '[Network]\nNetworkName=caddynet\n' > "$SDIR/seed/Caddy/quadlets/caddynet.network"
   local n=0 q
   for q in caddy pocket-id searxng invidious-db invidious-companion invidious \
-      comet-db comet wiki-db wiki wg-portal; do
+      comet-db comet wiki-db wiki vikunja-db vikunja wg-portal; do
     n=$((n + 1))
     printf '[Container]\nImage=stub:%s\n' "$n" > "$SDIR/seed/Caddy/quadlets/$q.container"
   done
   printf '[Container]\nImage=docker.io/library/postgres:18-alpine@sha256:comet-old\n' > "$SDIR/seed/Caddy/quadlets/comet-db.container"
   printf '[Container]\nImage=docker.io/library/postgres:18-alpine@sha256:wiki-old\n' > "$SDIR/seed/Caddy/quadlets/wiki-db.container"
   printf '[Container]\nImage=docker.io/library/postgres:17@sha256:invidious-old\n' > "$SDIR/seed/Caddy/quadlets/invidious-db.container"
+  printf '[Container]\nImage=docker.io/library/postgres:18-alpine@sha256:vikunja-old\n' > "$SDIR/seed/Caddy/quadlets/vikunja-db.container"
   git -C "$SDIR/seed" add -A
   git -C "$SDIR/seed" commit -q -m rev1
   git -C "$SDIR/seed" remote add origin "$SDIR/remote.git"

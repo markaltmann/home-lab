@@ -12,7 +12,7 @@
 # Managed (overwritten) on the server:
 #   Caddy/Caddyfile                   -> /etc/caddy/Caddyfile
 #   Caddy/sites/auth.conf, searxng.conf, invidious.conf, comet.conf, vpn.conf,
-#               wiki.conf
+#               wiki.conf, todo.conf
 #                                     -> /etc/caddy/sites/
 #   Caddy/quadlets/caddy.container,
 #             pocket-id.container,
@@ -24,9 +24,11 @@
 #             comet.container,
 #             wiki-db.container,
 #             wiki.container,
+#             vikunja-db.container,
+#             vikunja.container,
 #             wg-portal.container          -> /etc/containers/systemd/
 # Never touched: /etc/caddy/.env, /etc/pocket-id/, /etc/invidious/, /etc/comet/,
-# /etc/wiki/, /etc/wg-portal/, /etc/wireguard/, Podman secrets,
+# /etc/wiki/, /etc/vikunja/, /etc/wg-portal/, /etc/wireguard/, Podman secrets,
 # firewall/nftables, CrowdSec, sysctl (host-managed).
 #
 # Install (see README.md "Automated image updates & host deployment"):
@@ -57,6 +59,10 @@ KEEP_BACKUPS=5
 # 3.x upgrade is rare and the spec requires retaining pre-upgrade dumps.
 WIKI_DUMP_DIR="$STATE_DIR/wiki-dumps"
 
+# Pre-upgrade vikunja database dumps (custom pg_dump format). Not pruned for
+# the same reason as the wiki dumps: Vikunja migrations are irreversible.
+VIKUNJA_DUMP_DIR="$STATE_DIR/vikunja-dumps"
+
 # Production services managed by this script (whoami/hello are smoke-test
 # examples and are deliberately not deployed).
 NETWORK_QUADLET="caddynet.network"
@@ -71,9 +77,11 @@ CONTAINER_QUADLETS=(
   comet.container
   wiki-db.container
   wiki.container
+  vikunja-db.container
+  vikunja.container
   wg-portal.container
 )
-SITES=(auth.conf searxng.conf invidious.conf comet.conf vpn.conf wiki.conf)
+SITES=(auth.conf searxng.conf invidious.conf comet.conf vpn.conf wiki.conf todo.conf)
 
 # HTTP health checks after any restart ("<url> <expected status>").
 HEALTH_CHECKS=(
@@ -87,6 +95,7 @@ HEALTH_CHECKS=(
   "https://comet.altmann.it/health 200"
   "https://wiki.altmann.it/_live 200"
   "https://wiki.altmann.it/_ready 200"
+  "https://todo.altmann.it/health 200"
   # wg-portal redirects / -> /app; /app/ serves the SPA and returns 200.
   "https://vpn.altmann.it/app/ 200"
 )
@@ -250,7 +259,7 @@ postgres_major() { # image_ref
 # update replace one major with another (which crash-loops the DB on startup).
 check_postgres_majors() { # repo_quadlets
   local repo_quadlets=$1 quadlet dest old_ref new_ref old_major new_major
-  for quadlet in comet-db.container wiki-db.container invidious-db.container; do
+  for quadlet in comet-db.container wiki-db.container invidious-db.container vikunja-db.container; do
     dest="$ETC_SYSTEMD_DIR/$quadlet"
     [ -e "$dest" ] || continue
     old_ref=$(awk -F= '$1=="Image"{print $2; exit}' "$dest")
@@ -287,6 +296,45 @@ wiki_backup_guard() {
   log "wiki backup guard: dump ok ($(stat -c %s "$dump_file") bytes)"
 }
 
+# True when a vikunja unit change is pending on an EXISTING deployment: a
+# deployed vikunja-db.container exists and either vikunja quadlet differs from
+# main. On a first deployment there is no database to protect, so it skips.
+vikunja_units_changed() {
+  [ -e "$ETC_SYSTEMD_DIR/vikunja-db.container" ] || return 1
+  local q
+  for q in vikunja-db.container vikunja.container; do
+    if ! cmp -s "$repo_quadlets/$q" "$ETC_SYSTEMD_DIR/$q"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Dump the vikunja database before any vikunja unit file is changed or
+# restarted. Vikunja runs irreversible schema migrations at startup, so the
+# rollback path cannot undo an upgrade — this dump is the only recovery point
+# (the vikunja_files volume is covered by the off-host backup, not this guard).
+# Fails the whole deployment (before touching any managed file) when the dump
+# fails or is empty; a temporarily unavailable database must abort, never skip.
+vikunja_backup_guard() {
+  local dump_file
+  mkdir -p "$VIKUNJA_DUMP_DIR"
+  chmod 700 "$VIKUNJA_DUMP_DIR"
+  dump_file="$VIKUNJA_DUMP_DIR/vikunja-$(date -u +%Y%m%dT%H%M%SZ).dump"
+  log "vikunja backup guard: dumping vikunja database to $dump_file"
+  if ! podman exec vikunja-db pg_dump -U vikunja -d vikunja -Fc > "$dump_file.tmp"; then
+    rm -f "$dump_file.tmp"
+    die "vikunja backup guard: pg_dump failed (is vikunja-db running?); aborting before any file changes"
+  fi
+  if [ ! -s "$dump_file.tmp" ]; then
+    rm -f "$dump_file.tmp"
+    die "vikunja backup guard: pg_dump produced an empty dump; aborting before any file changes"
+  fi
+  chmod 600 "$dump_file.tmp"
+  mv "$dump_file.tmp" "$dump_file"
+  log "vikunja backup guard: dump ok ($(stat -c %s "$dump_file") bytes)"
+}
+
 main() {
   mkdir -p "$STATE_DIR" "$ETC_CADDY_DIR/sites" "$ETC_SYSTEMD_DIR" "$BACKUP_ROOT"
   exec 9>"$LOCK_FILE"
@@ -318,7 +366,7 @@ main() {
   # Network changes are rare and a bridge cannot be re-created while containers
   # are attached; require a manual step instead of half-applying it.
   if ! cmp -s "$repo_quadlets/$NETWORK_QUADLET" "$ETC_SYSTEMD_DIR/$NETWORK_QUADLET"; then
-    die "$NETWORK_QUADLET changed on main ($target_rev). Redeploy manually: stop caddy/pocket-id/searxng/invidious/comet services, 'systemctl stop caddynet-network.service', install the new file, 'systemctl daemon-reload', then start network -> upstreams -> caddy."
+    die "$NETWORK_QUADLET changed on main ($target_rev). Redeploy manually: stop caddy/pocket-id/searxng/invidious/comet/wiki/vikunja services, 'systemctl stop caddynet-network.service', install the new file, 'systemctl daemon-reload', then start network -> upstreams -> caddy."
   fi
 
   # PostgreSQL majors need a manual dump/restore; fail before changing anything.
@@ -352,6 +400,12 @@ main() {
   # verify the wiki database BEFORE any managed file change or restart.
   if wiki_units_changed; then
     wiki_backup_guard
+  fi
+
+  # Vikunja upgrades run irreversible schema migrations at startup too. Dump
+  # and verify the vikunja database BEFORE any managed file change or restart.
+  if vikunja_units_changed; then
+    vikunja_backup_guard
   fi
 
   # 2. Backup current deployed files, then install the new ones.
@@ -396,13 +450,14 @@ main() {
   fi
 
   # Restart order: upstreams first, Caddy (the edge), then wg-portal last.
-  # For Invidious, database -> companion -> app; Comet, database -> app.
+  # For Invidious, database -> companion -> app; Comet/Wiki/Vikunja, db -> app.
   # wg-portal fetches Pocket ID OIDC discovery through Caddy at startup.
   local ordered=()
   for unit in pocket-id.service searxng.service \
       invidious-db.service invidious-companion.service invidious.service \
       comet-db.service comet.service \
       wiki-db.service wiki.service \
+      vikunja-db.service vikunja.service \
       caddy.service wg-portal.service; do
     case " ${changed[*]} " in
       *" $unit "*) ordered+=("$unit") ;;

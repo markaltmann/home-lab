@@ -72,6 +72,7 @@ PROD_HOSTS = [
     "comet.altmann.it",
     "vpn.altmann.it",
     "wiki.altmann.it",
+    "todo.altmann.it",
 ]
 
 REQUIRED_INCLUDES = [

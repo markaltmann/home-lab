@@ -30,6 +30,7 @@ Quick links:
   - [Post-deployment notes](#post-deployment-notes)
   - [WireGuard VPN (wg-portal)](#wireguard-vpn-wg-portal)
   - [Wiki.js (wiki.altmann.it)](#wikijs-wikialtmannit)
+  - [Vikunja (todo.altmann.it)](#vikunja-todoaltmannit)
   - [CrowdSec integration](#crowdsec-integration)
   - [Coraza WAF (OWASP CRS, detection-only)](#coraza-waf-owasp-crs-detection-only)
   - [Kernel settings for HTTP/3 (QUIC)](#kernel-settings-for-http3-quic)
@@ -58,6 +59,7 @@ Architecture in one paragraph: Caddy is the only container with published ports 
 | `comet.altmann.it` | Comet (Stremio add-on, Torznab) | `comet:8000` | `comet.conf` | `/health`, Stremio manifests, `/s/<token>/*`; `/admin*`, `/configure*`, `/<configure-link>/configure` restricted to private ranges, WireGuard peer ranges, + home-admin IP allowlist |
 | `vpn.altmann.it` | WireGuard Portal (`wg-portal`) | `172.19.0.1:8888` (host gateway) | `vpn.conf` | Entire portal restricted to private ranges, WireGuard peer ranges (`10.8.0.0/24`, `fd10:8::/64`), + home-admin IP allowlist |
 | `wiki.altmann.it` | Wiki.js 3.13.0 | `wiki:3000` | `wiki.conf` | Wiki content behind Pocket ID login (`wiki-users`/`wiki-admins` only); `/_admin`, admin-only API prefixes except public `GET /_api/system/flags`, `/_terminal`, and `/_scim` restricted to private ranges, WireGuard peer ranges, + home-admin IP allowlist; MCP and OAuth 2.1 routes public |
+| `todo.altmann.it` | Vikunja 2.9.1 | `vikunja:3456` | `todo.conf` | Public app behind Pocket ID login (`vikunja-users` only, local auth/registration disabled); `/admin` and `/api/v1/admin/*` + `/api/v2/admin/*` restricted to private ranges, WireGuard peer ranges, + home-admin IP allowlist |
 
 `hello.conf` and `whoami.conf` are optional local smoke-test examples and are not deployed to production.
 
@@ -69,6 +71,7 @@ Per-service details:
 - **Comet** (`Caddy/sites/comet.conf` → `comet:8000`): exposes the Stremio add-on and Torznab indexer API. Its admin and configuration routes (`/admin*`, `/configure*`, and `/<configure-link>/configure`) are restricted at Caddy to private network ranges (LAN/VPN), WireGuard peer subnets (`10.8.0.0/24`, `fd10:8::/64`), plus the explicit home-admin IP allowlist, in addition to their Comet passwords; `/health`, Stremio manifests, and `/s/<token>/*` API routes remain public. It uses PostgreSQL (`comet-db`), persists application data and database state in named volumes, and reads non-secret runtime settings from `/etc/comet/comet.env` plus secrets from the Podman secrets `comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, and `comet-public-api-token`.
 - **WireGuard VPN** (`Caddy/sites/vpn.conf` → `172.19.0.1:8888`): `wg-portal` runs with host networking to manage the host's `wg0` interface directly (`10.8.0.1/24`, `fd10:8::1/64`) and serve WireGuard on UDP `51820`. Its UI binds only to the `caddynet` gateway `172.19.0.1:8888`, and the entire `vpn.altmann.it` site is restricted at Caddy to private ranges, WireGuard peer ranges (`10.8.0.0/24`, `fd10:8::/64`), and the home-admin IP allowlist. Authentication uses Pocket ID OIDC (`vpn-users`/`vpn-admins` groups); peers use full-tunnel `AllowedIPs = 0.0.0.0/0, ::/0` with host-side NAT masquerading for both peer subnets out `eth0`. Secrets live in Podman secrets and non-secret config in `/etc/wg-portal/config.yml` (template `Caddy/quadlets/wg-portal-config.yml.tmpl`). See [WireGuard VPN (wg-portal)](#wireguard-vpn-wg-portal).
 - **Wiki.js** (`Caddy/sites/wiki.conf` → `wiki:3000`): PostgreSQL-backed (`wiki-db`, no Redis) with digest-pinned images and a read-only rootfs plus writable `wiki_data`/`wiki_db_data` volumes and tmpfs. The database password lives in the Podman secret `wiki-db-password`, mounted at `/run/secrets/db_password` and read via `DB_PASS_FILE`. Admin routes (`/_admin`, admin-only API prefixes except public `GET /_api/system/flags`, `/_terminal`, `/_scim`) are restricted at Caddy to private ranges, WireGuard peer ranges, plus the home-admin IP allowlist, with Wiki.js permissions as the second layer. MCP and its OAuth 2.1 routes are public for signed-in wiki users; SCIM stays disabled and blocked. See [Wiki.js (wiki.altmann.it)](#wikijs-wikialtmannit).
+- **Vikunja** (`Caddy/sites/todo.conf` → `vikunja:3456`): household to-do app, PostgreSQL-backed (`vikunja-db`, no Redis) with digest-pinned images, a read-only rootfs, and the `vikunja_files` volume for attachments. Login is Pocket ID OIDC only (`vikunja-users` group gates who may sign in; no groups→teams sync, sharing is managed in Vikunja teams/projects); local auth and registration are disabled and the mailer is off. The admin UI and admin APIs (`/api/v1/admin/*`, `/api/v2/admin/*`) are restricted at Caddy to private ranges, WireGuard peer ranges, plus the home-admin IP allowlist. Non-secret config lives in `/etc/vikunja/vikunja.env`; the database password (`vikunja-db-password`), service secret (`vikunja-service-secret`), and OIDC client secret (`vikunja-oidc-client-secret`) live in Podman secrets injected as env. See [Vikunja (todo.altmann.it)](#vikunja-todoaltmannit).
 
 ## Repository layout
 
@@ -76,15 +79,15 @@ Per-service details:
 |---|---|
 | `Caddy/Dockerfile.caddy` | Multi-stage build using `xcaddy` to compile Caddy with the selected modules. |
 | `Caddy/Caddyfile` | Global Caddy settings (ACME via INWX, CrowdSec provider) and `import sites/*`. |
-| `Caddy/sites/` | Per-site Caddyfile fragments (production: `auth.conf`, `searxng.conf`, `invidious.conf`, `comet.conf`, `vpn.conf`, `wiki.conf`; examples: `whoami.conf`, `hello.conf`). |
-| `Caddy/quadlets/` | Systemd quadlet units and templates for production (Caddy, network, Pocket ID, SearXNG, Invidious with PostgreSQL and Invidious Companion, Comet with PostgreSQL, WireGuard Portal, Wiki.js with PostgreSQL 18) plus the optional `whoami` smoke-test example. |
+| `Caddy/sites/` | Per-site Caddyfile fragments (production: `auth.conf`, `searxng.conf`, `invidious.conf`, `comet.conf`, `vpn.conf`, `wiki.conf`, `todo.conf`; examples: `whoami.conf`, `hello.conf`). |
+| `Caddy/quadlets/` | Systemd quadlet units and templates for production (Caddy, network, Pocket ID, SearXNG, Invidious with PostgreSQL and Invidious Companion, Comet with PostgreSQL, WireGuard Portal, Wiki.js with PostgreSQL 18, Vikunja with PostgreSQL 18) plus the optional `whoami` smoke-test example. |
 | `Caddy/quadlets/Containerfile` | Dependabot-tracked manifest mirroring the quadlet image references (Dependabot's Docker ecosystem cannot parse Podman `*.container` files). |
 | `Caddy/podman-compose.yml` | Local dev compose definition for quick testing. |
 | `Caddy/.env.tmpl` | Template for required environment variables (copy to `Caddy/.env` for local testing). |
 | `refs.txt` | Version references used by CI to label and build the image. |
 | `scripts/quadlet-images.py` | Keeps `Caddy/quadlets/Containerfile` and the `*.container` quadlets in sync. |
 | `deploy/` | Host-side GitOps updater (`homelab-update.sh` + systemd service/timer) that pulls pinned images and restarts changed services, host-side `smart-ipv6-rotator` service/timer for rotating Google/YouTube IPv6 egress, host-managed WireGuard NAT/sysctl templates (`wireguard-nftables.nft`, `wireguard-nftables.service`, `wireguard-sysctl.conf`), and the host-managed Caddy journald rate-limit override template (`caddy-journald-rate-limit.conf`). |
-| `tests/` | Bash integration tests: `test-homelab-update-wiki-guard.sh` (updater wiki backup guard and restart ordering), `test-homelab-update-caddy-validate.sh` (updater Caddy config preflight), and `test-caddy-coraza-build.sh`/`test-caddy-coraza-config.sh` (pinned Coraza module and detection-only activation contracts). |
+| `tests/` | Bash integration tests: `test-homelab-update-wiki-guard.sh` and `test-homelab-update-vikunja-guard.sh` (updater wiki/vikunja backup guards and restart ordering), `test-homelab-update-caddy-validate.sh` (updater Caddy config preflight), and `test-caddy-coraza-build.sh`/`test-caddy-coraza-config.sh` (pinned Coraza module and detection-only activation contracts). |
 
 ## Local development
 
@@ -257,6 +260,13 @@ The IPAM ranges above exclude these reserved addresses, so dynamically addressed
   - Static IP `172.19.0.13` / `fd19:7e57:0:1::13` on `caddynet`, no published ports; depends on `wiki-db.service`; runs as UID/GID `1000:1000` with a read-only rootfs, all capabilities dropped, tmpfs for `/tmp` (512m, Chromium/Puppeteer scratch space), and `Memory=1536m`/`PidsLimit=512`. `/wiki/.cache` is not masked so the image's baked-in Chromium (`PUPPETEER_CACHE_DIR=/wiki/.cache/puppeteer`) stays visible for server-side rendering.
   - Persists `/wiki/data` in named volume `wiki_data` (`:U`); reads non-secret config from `/etc/wiki/wiki.env` (including `DB_PASS_FILE=/run/secrets/db_password`) and mounts the `wiki-db-password` secret at `/run/secrets/db_password`; healthcheck hits `/usr/bin/curl ... http://127.0.0.1:3000/_ready` (120s start period, 300s unit start timeout for schema migrations).
 - **`wiki.env.tmpl`** — non-secret template for `/etc/wiki/wiki.env`: PostgreSQL connection (`DB_HOST=wiki-db`, `DB_PORT=5432`, `DB_USER=wiki`, `DB_NAME=wiki`, `DB_SCHEMA=wiki`, `DB_SSL=false`) and `DB_PASS_FILE=/run/secrets/db_password`, plus commented `ADMIN_EMAIL`/`ADMIN_PASS` for the first start only.
+- **`vikunja-db.container`** — PostgreSQL 18 Alpine (pinned multi-arch digest, same pin as `comet-db`/`wiki-db`) for Vikunja:
+  - Static IP `172.19.0.11` / `fd19:7e57:0:1::11` on `caddynet`, no published ports; runs as UID/GID `70:70` with a read-only rootfs, all capabilities dropped, tmpfs at `/run/postgresql`, and bounded resources (`Memory=512m`, `PidsLimit=256`).
+  - Persists `/var/lib/postgresql` in named volume `vikunja_db_data` (`:U`); reads the password from the Podman secret `vikunja-db-password` via `POSTGRES_PASSWORD_FILE`; healthcheck is `pg_isready -U vikunja -d vikunja`.
+- **`vikunja.container`** — Vikunja 2.9.1 (pinned multi-arch digest):
+  - Static IP `172.19.0.12` / `fd19:7e57:0:1::12` on `caddynet`, no published ports; depends on `vikunja-db.service`; runs as UID/GID `1000:1000` with a read-only rootfs, all capabilities dropped, tmpfs for `/tmp`, and `Memory=1g`/`PidsLimit=512`.
+  - Persists attachments in named volume `vikunja_files:/app/vikunja/files` (`:U` chowns a fresh volume to UID 1000; Vikunja will not create/chown the files directory itself); reads non-secret config from `/etc/vikunja/vikunja.env` and injects the database password, service secret, and Pocket ID OIDC client secret from Podman secrets as env; healthcheck is the image's built-in `vikunja healthcheck` subcommand (60s start period, 300s unit start timeout for first-start migrations). On the very first start the app may restart-loop until PostgreSQL finishes initializing — it does not retry the DB connection, and `Restart=always` covers the race.
+- **`vikunja.env.tmpl`** — non-secret template for `/etc/vikunja/vikunja.env`: public URL `https://todo.altmann.it/`, local auth and registration disabled, Caddy-only trusted proxies, mailer disabled, PostgreSQL connection (`VIKUNJA_DATABASE_HOST=vikunja-db`), and the Pocket ID OIDC provider (`pocketid`, issuer `https://auth.altmann.it`, client ID `vikunja`; default scope `openid profile email` with no `groups` scope, so Pocket ID groups do not sync to Vikunja teams). Secrets are never in this file.
 - **`.env.tmpl`** — template for the Caddy secrets env file (`/etc/caddy/.env`).
 - **`pocket-id.env.tmpl`** — template for the non-secret Pocket ID runtime env file (`/etc/pocket-id/pocket-id.env`): `APP_URL=https://auth.altmann.it`, `TRUST_PROXY=172.19.0.2,fd19:7e57:0:1::2` (only the Caddy proxy's static IPv4/IPv6 addresses), `ENCRYPTION_KEY_FILE=/run/secrets/encryption_key`, and outbound analytics/version/icon/MDS calls disabled.
 
@@ -357,13 +367,31 @@ podman secret create --replace wiki-db-password /tmp/wiki-db-password
 shred -u /tmp/wiki-db-password
 unset WIKI_DB_PW
 
+# 2g. Generate and store the Vikunja secrets as Podman secrets (never in Git).
+# The OIDC client secret comes from the Pocket ID client created for Vikunja
+# (see "Vikunja (todo.altmann.it)" below); create that client first or fill
+# this step in once its secret is known, before starting vikunja.service.
+VIK_DB_PW=$(openssl rand -hex 24)
+VIK_SVC_SECRET=$(openssl rand -hex 32)
+printf '%s' "$VIK_DB_PW" > /tmp/vikunja-db-password
+printf '%s' "$VIK_SVC_SECRET" > /tmp/vikunja-service-secret
+printf '%s' '<pocket-id-client-secret>' > /tmp/vikunja-oidc-client-secret
+podman secret create --replace vikunja-db-password /tmp/vikunja-db-password
+podman secret create --replace vikunja-service-secret /tmp/vikunja-service-secret
+podman secret create --replace vikunja-oidc-client-secret /tmp/vikunja-oidc-client-secret
+shred -u /tmp/vikunja-db-password /tmp/vikunja-service-secret /tmp/vikunja-oidc-client-secret
+unset VIK_DB_PW VIK_SVC_SECRET
+install -d -m 755 /etc/vikunja
+install -m 644 Caddy/quadlets/vikunja.env.tmpl /etc/vikunja/vikunja.env
+
 # 3. Generate units and start (network -> upstreams/Caddy -> wg-portal; wg-portal
 #    starts after Caddy because it fetches Pocket ID OIDC discovery at startup)
 systemctl daemon-reload
 systemctl enable --now wireguard-nftables.service
 systemctl start caddynet-network.service pocket-id.service searxng.service \
   invidious-db.service invidious-companion.service invidious.service \
-  comet-db.service comet.service wiki-db.service wiki.service
+  comet-db.service comet.service wiki-db.service wiki.service \
+  vikunja-db.service vikunja.service
 systemctl start caddy.service
 systemctl start wg-portal.service
 ```
@@ -380,7 +408,7 @@ Quadlet behavior:
 
 Backups:
 
-- Back up the Podman secrets (`podman secret inspect --showsecret <name>`) and their state volumes somewhere safe: the Pocket ID encryption key (without it the encrypted Pocket ID data cannot be recovered), the `searxng_config` volume (generated `settings.yml` / `secret_key`), the Invidious secrets (`invidious-db-password`, `invidious-config`, `invidious-companion-key`) plus the `invidious_db_data` volume, the Comet secrets (`comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, `comet-public-api-token`) plus the `comet_db_data` and `comet_data` volumes, the wg-portal secrets (`wg-portal-encryption-passphrase`, `wg-portal-session-secret`, `wg-portal-csrf-secret`, `wg-portal-admin-password`, `wg-portal-oidc-client-secret`) plus the `wg_portal_data` volume, and the Wiki.js secret (`wiki-db-password`) plus the `wiki_db_data` and `wiki_data` volumes. The wg-portal encryption passphrase is immutable once keys are stored in SQLite; losing it makes the stored WireGuard keys unrecoverable. Do not put secrets in `.env`, Git, or shell history.
+- Back up the Podman secrets (`podman secret inspect --showsecret <name>`) and their state volumes somewhere safe: the Pocket ID encryption key (without it the encrypted Pocket ID data cannot be recovered), the `searxng_config` volume (generated `settings.yml` / `secret_key`), the Invidious secrets (`invidious-db-password`, `invidious-config`, `invidious-companion-key`) plus the `invidious_db_data` volume, the Comet secrets (`comet-db-password`, `comet-db-url`, `comet-admin-password`, `comet-configure-password`, `comet-public-api-token`) plus the `comet_db_data` and `comet_data` volumes, the wg-portal secrets (`wg-portal-encryption-passphrase`, `wg-portal-session-secret`, `wg-portal-csrf-secret`, `wg-portal-admin-password`, `wg-portal-oidc-client-secret`) plus the `wg_portal_data` volume, the Wiki.js secret (`wiki-db-password`) plus the `wiki_db_data` and `wiki_data` volumes, and the Vikunja secrets (`vikunja-db-password`, `vikunja-service-secret`, `vikunja-oidc-client-secret`) plus the `vikunja_db_data` and `vikunja_files` volumes. The wg-portal encryption passphrase is immutable once keys are stored in SQLite; losing it makes the stored WireGuard keys unrecoverable. Do not put secrets in `.env`, Git, or shell history.
 
 Changing configuration / rotating secrets:
 
@@ -454,6 +482,16 @@ First-run setup (after starting `wiki-db.service` and `wiki.service` with the se
    ```
 8. MCP is enabled publicly with the Wiki.js defaults (`/_mcp`, OAuth 2.1 discovery/authorize/token, default tool groups; no anonymous, assets, data-room, or destructive tools). The Wiki.js **API** must stay enabled for MCP/personal tokens. The `wiki-users` group holds `use:mcp`; `wiki-admins` gets it through `manage:system`. SCIM provisioning is intentionally disabled: Pocket ID's SCIM client would delete/mismatch existing Wiki.js users and built-in groups, so OIDC JIT provisioning and group mapping remain the source of user/group state. `Caddy/sites/wiki.conf` keeps `/_scim*` blocked externally and restricts `/_api/system*` while exempting `GET /_api/system/flags`.
 
+### Vikunja (todo.altmann.it)
+
+Vikunja runs at `https://todo.altmann.it` with PostgreSQL 18 (`vikunja-db`) and no Redis. `Caddy/sites/todo.conf` proxies to `vikunja:3456` and restricts the admin UI (`/admin`) and the admin APIs (`/api/v1/admin/*`, `/api/v2/admin/*`) to private ranges, the WireGuard peer subnets (`10.8.0.0/24`, `fd10:8::/64`), plus the home-admin IP allowlist; non-trusted clients get `403`. The app itself is public behind Pocket ID login. Non-secret config lives in `/etc/vikunja/vikunja.env` (template `Caddy/quadlets/vikunja.env.tmpl`); the database password, service secret, and OIDC client secret live in Podman secrets injected as env. The mailer is disabled (in-app notifications only, no SMTP/reminder email) and attachment uploads use the upstream default size limit.
+
+First-run setup (after starting `vikunja-db.service` and `vikunja.service` with the secrets from [First-time deployment](#first-time-deployment); on the very first start the app may restart until PostgreSQL finishes initializing):
+1. In Pocket ID administration, create the user group `vikunja-users` and add the household accounts that may use Vikunja.
+2. Create a confidential OIDC client with custom client ID `vikunja`, callback URL `https://todo.altmann.it/auth/openid/pocketid`, PKCE off (Vikunja uses the authorization-code flow with the client secret), restricted to the `vikunja-users` group. Store its client secret in the `vikunja-oidc-client-secret` Podman secret and restart `vikunja.service`.
+3. Verify a `vikunja-users` login works end-to-end (Vikunja auto-creates the local user on first OIDC login) and that a user outside the group is rejected by Pocket ID. Local auth and registration are already disabled in `/etc/vikunja/vikunja.env` (`VIKUNJA_AUTH_LOCAL_ENABLED=false`, `VIKUNJA_SERVICE_ENABLEREGISTRATION=false`), so there is no local password to manage; break-glass recovery is the `vikunja user` CLI (`podman exec -it vikunja /app/vikunja/vikunja user ...`).
+4. Sharing is managed inside Vikunja (teams/projects). Pocket ID groups deliberately do not sync to Vikunja teams: the OIDC scope stays at the default `openid profile email` with no `groups` scope.
+
 ### CrowdSec integration
 
 CrowdSec runs as agent on the host, bouncer in the container:
@@ -514,7 +552,7 @@ labels:
 
 The custom Caddy image embeds [Coraza](https://github.com/corazawaf/coraza-caddy) (`github.com/corazawaf/coraza-caddy/v2` v2.7.1, pinned by tag + immutable commit in `refs.txt` and reported in the image labels) together with the OWASP Core Rule Set 4.31.0 it ships. There is no separate WAF container, no CRS volume, and no rule sync — the rules live in the binary.
 
-`Caddy/Caddyfile` defines the shared `(waf_detection)` snippet; each of the six production site fragments (`auth`, `searxng`, `invidious`, `comet`, `vpn`, `wiki`) imports it inside its `route` immediately **after** `crowdsec`, so CrowdSec stays the first layer and Coraza inspects every request the bouncer allows (including trusted/admin traffic). The smoke-test examples `hello.conf`/`whoami.conf` are not deployed and do not import it:
+`Caddy/Caddyfile` defines the shared `(waf_detection)` snippet; each of the seven production site fragments (`auth`, `searxng`, `invidious`, `comet`, `vpn`, `wiki`, `todo`) imports it inside its `route` immediately **after** `crowdsec`, so CrowdSec stays the first layer and Coraza inspects every request the bouncer allows (including trusted/admin traffic). The smoke-test examples `hello.conf`/`whoami.conf` are not deployed and do not import it:
 
 ```caddyfile
 route {
@@ -713,6 +751,7 @@ podman secret ls   # includes wiki-db-password
 
    - `wiki-db` and `wiki` publish no host ports; only `caddy` publishes `80`, `443/tcp`, `443/udp`. They run as `70:70` and `1000:1000` respectively, read-only with all capabilities dropped, writable tmpfs/volumes as listed in the quadlet inventory.
    - `wiki` uses PostgreSQL at `wiki-db:5432` with the password from the `wiki-db-password` secret (`DB_PASS_FILE=/run/secrets/db_password`). First startup runs schema migrations (allow up to the 300s unit start timeout); content lives in PostgreSQL and uploads in `wiki_data`. Complete the first-run setup in [Wiki.js (wiki.altmann.it)](#wikijs-wikialtmannit) before user onboarding.
+   - Vikunja equivalents: `podman healthcheck run vikunja-db`, `podman healthcheck run vikunja`, `curl -sS -o /dev/null -w 'todo health=%{http_code}\n' https://todo.altmann.it/health` (expect 200). `vikunja-db`/`vikunja` publish no host ports and run read-only as `70:70`/`1000:1000`. From an external non-trusted IP, `/admin` and `/api/v1/admin/overview` must return 403 from Caddy while `/` and `/health` return 200; from LAN/VPN or an allowlisted IP the admin APIs are reachable. Confirm a `vikunja-users` Pocket ID login works and that an attachment persists across a `vikunja.service` restart. See [Vikunja (todo.altmann.it)](#vikunja-todoaltmannit).
 
 11. CrowdSec bouncer connectivity (container → host LAPI):
 
@@ -740,8 +779,8 @@ cscli decisions remove --ip <your-home-ip>
 `main` is the desired state and is always fully digest-pinned; the server polls it and reconciles:
 
 1. Upstream Caddy or module versions change → `trigger-image-build.yml` updates `refs.txt` and dispatches `docker-image.yml`, which builds, pushes, and pins the new image digest in the quadlets.
-2. Upstream Pocket ID / SearXNG / PostgreSQL / Invidious Companion / Comet / Wiki.js / wg-portal images change → Dependabot opens a PR against `Caddy/quadlets/Containerfile`; after auto-merge, `sync-quadlet-images.yml` copies the new references into the `*.container` quadlets. Dependabot ignores PostgreSQL semver-major updates (`library/postgres`) because major versions need a manual dump/restore; patch/minor updates remain automatic. Invidious's arm64 tag is updated manually in `Caddy/quadlets/Containerfile` when a new upstream build is needed, then synced with `scripts/quadlet-images.py`.
-3. On the server, `homelab-update.timer` runs `deploy/homelab-update.sh` every 30 minutes: fetch `main` → refuse PostgreSQL major image changes on existing DB quadlets before doing anything → pull the exact pinned images (before touching any file) → validate the staged `Caddyfile`/site fragments with the freshly pulled pinned image when any Caddy config changed (abort before any file change if the image cannot parse it — this keeps WAF configuration from reaching an image without the module) → run the wiki backup guard when `wiki-db.container`/`wiki.container` changed on an existing deployment → copy managed files (`Caddyfile`, production site fragments, production quadlets) → restart only the services whose files changed (Invidious DB/companion/app and Comet/Wiki.js DB-before-app order, other upstreams first, Caddy then wg-portal last) → verify (`systemctl is-active`, then the public health endpoints including `yt.altmann.it`, `comet.altmann.it`, `wiki.altmann.it` `/_live`+`/_ready`, and `vpn.altmann.it`). If verification fails, the previous files are restored, the affected services are restarted again (rollback), and the run exits non-zero. Wiki.js schema migrations are irreversible, so never rely on rollback for schema changes: restore the pre-upgrade dump plus the previous image instead.
+2. Upstream Pocket ID / SearXNG / PostgreSQL / Invidious Companion / Comet / Wiki.js / Vikunja / wg-portal images change → Dependabot opens a PR against `Caddy/quadlets/Containerfile`; after auto-merge, `sync-quadlet-images.yml` copies the new references into the `*.container` quadlets. Dependabot ignores PostgreSQL semver-major updates (`library/postgres`) because major versions need a manual dump/restore; patch/minor updates remain automatic. Invidious's arm64 tag is updated manually in `Caddy/quadlets/Containerfile` when a new upstream build is needed, then synced with `scripts/quadlet-images.py`.
+3. On the server, `homelab-update.timer` runs `deploy/homelab-update.sh` every 30 minutes: fetch `main` → refuse PostgreSQL major image changes on existing DB quadlets before doing anything → pull the exact pinned images (before touching any file) → validate the staged `Caddyfile`/site fragments with the freshly pulled pinned image when any Caddy config changed (abort before any file change if the image cannot parse it — this keeps WAF configuration from reaching an image without the module) → run the wiki backup guard when `wiki-db.container`/`wiki.container` changed on an existing deployment and the vikunja backup guard when `vikunja-db.container`/`vikunja.container` changed on an existing deployment → copy managed files (`Caddyfile`, production site fragments, production quadlets) → restart only the services whose files changed (Invidious DB/companion/app and Comet/Wiki.js/Vikunja DB-before-app order, other upstreams first, Caddy then wg-portal last) → verify (`systemctl is-active`, then the public health endpoints including `yt.altmann.it`, `comet.altmann.it`, `wiki.altmann.it` `/_live`+`/_ready`, `todo.altmann.it/health`, and `vpn.altmann.it`). If verification fails, the previous files are restored, the affected services are restarted again (rollback), and the run exits non-zero. Wiki.js and Vikunja schema migrations are irreversible, so never rely on rollback for schema changes: restore the pre-upgrade dump plus the previous image instead.
 
 ### Installing the updater (one time)
 
@@ -761,14 +800,16 @@ journalctl -u homelab-update.service -e           # what the last run did (pulls
 cat /etc/homelab/deployed-rev                     # revision currently deployed
 ls /etc/homelab/backup/                           # previous file states (newest 5 kept) for manual rollback
 ls /etc/homelab/wiki-dumps/                       # retained pre-upgrade Wiki.js DB dumps (mode 600)
+ls /etc/homelab/vikunja-dumps/                    # retained pre-upgrade Vikunja DB dumps (mode 600)
 ```
 
 ### Notes and limitations
 
 - Changes to `deploy/homelab-update.sh` itself are not self-applied: after a commit that changes the updater script, reinstall it on the server (`install -m 755 deploy/homelab-update.sh /usr/local/bin/homelab-update.sh`) before the next run. Changes to managed config files and quadlets are applied automatically.
-- The updater only manages `Caddyfile`, the production site fragments (`auth.conf`, `searxng.conf`, `invidious.conf`, `comet.conf`, `vpn.conf`, `wiki.conf`), and the production quadlets (`caddy.container`, `pocket-id.container`, `searxng.container`, `invidious-db.container`, `invidious-companion.container`, `invidious.container`, `comet-db.container`, `comet.container`, `wiki-db.container`, `wiki.container`, `wg-portal.container`, `caddynet.network`). It never touches `/etc/caddy/.env`, `/etc/pocket-id/`, `/etc/invidious/`, `/etc/comet/`, `/etc/wiki/`, `/etc/wg-portal/`, `/etc/wireguard/`, Podman secrets, the Hetzner Cloud Firewall or any host firewall/nftables rules, CrowdSec, the host-managed Caddy journald override (`/etc/systemd/system/caddy.service.d/`), or sysctl settings. The `whoami`/`hello` smoke-test examples are deliberately not deployed.
+- The updater only manages `Caddyfile`, the production site fragments (`auth.conf`, `searxng.conf`, `invidious.conf`, `comet.conf`, `vpn.conf`, `wiki.conf`, `todo.conf`), and the production quadlets (`caddy.container`, `pocket-id.container`, `searxng.container`, `invidious-db.container`, `invidious-companion.container`, `invidious.container`, `comet-db.container`, `comet.container`, `wiki-db.container`, `wiki.container`, `vikunja-db.container`, `vikunja.container`, `wg-portal.container`, `caddynet.network`). It never touches `/etc/caddy/.env`, `/etc/pocket-id/`, `/etc/invidious/`, `/etc/comet/`, `/etc/wiki/`, `/etc/vikunja/`, `/etc/wg-portal/`, `/etc/wireguard/`, Podman secrets, the Hetzner Cloud Firewall or any host firewall/nftables rules, CrowdSec, the host-managed Caddy journald override (`/etc/systemd/system/caddy.service.d/`), or sysctl settings. The `whoami`/`hello` smoke-test examples are deliberately not deployed.
 - Wiki.js backup guard: when `wiki-db.container` or `wiki.container` differs from `main` on an existing deployment, `homelab-update.sh` dumps the database with `podman exec wiki-db pg_dump -U wiki -d wiki -Fc` to `/etc/homelab/wiki-dumps/` (mode `600`, retained and never pruned) before touching any managed file or restarting any service. If the dump fails or is empty the run aborts before any file changes; the guard is skipped only on a first deployment (no deployed `wiki-db.container` yet). Wiki.js schema migrations are irreversible, so never rely on updater rollback for schema changes: restore the pre-upgrade dump and the previous image instead.
-- PostgreSQL major upgrades: `comet-db`, `wiki-db`, and `invidious-db` reject data directories from another major version at startup, so the updater refuses any PostgreSQL major image change before pulling or modifying files, and Dependabot ignores semver-major PostgreSQL updates. Follow [PostgreSQL major upgrades](#postgresql-major-upgrades) instead.
+- Vikunja backup guard: the same guard exists for Vikunja (`podman exec vikunja-db pg_dump -U vikunja -d vikunja -Fc` to `/etc/homelab/vikunja-dumps/`, mode `600`, retained) when `vikunja-db.container` or `vikunja.container` differs from `main` on an existing deployment; it aborts before any file change on a failed/empty dump and is skipped only on a first deployment. It dumps the database only — attachments in the `vikunja_files` volume are covered by the off-host backup, so restore both together with the previous image pin.
+- PostgreSQL major upgrades: `comet-db`, `wiki-db`, `vikunja-db`, and `invidious-db` reject data directories from another major version at startup, so the updater refuses any PostgreSQL major image change before pulling or modifying files, and Dependabot ignores semver-major PostgreSQL updates. Follow [PostgreSQL major upgrades](#postgresql-major-upgrades) instead.
 - A change to `caddynet.network` is never applied automatically (a bridge cannot be re-created while containers are attached). The run fails loudly instead and prints the manual steps. After installing the updated `caddynet.network`, run `systemctl daemon-reload` and recreate the network so the updater can continue.
 - GHCR access: the custom Caddy package is currently **public**, so the server pulls it anonymously. If you change it to private, either restore public visibility or store a read credential on the server:
   `podman login --authfile /etc/containers/auth.json ghcr.io -u <user>` with a classic PAT that has `read:packages`, then `chmod 600 /etc/containers/auth.json`. Without access the updater fails before changing anything.
@@ -778,7 +819,7 @@ ls /etc/homelab/wiki-dumps/                       # retained pre-upgrade Wiki.js
 
 PostgreSQL major versions (`17`, `18`, `19`, ...) use incompatible data directories. Do not rely on the updater or hand-edit a DB quadlet to jump majors: `homelab-update.sh` will refuse it and Dependabot ignores semver-major `library/postgres` updates. Upgrade manually with a dump/restore into a fresh named volume, keeping the old volume until verified.
 
-Example for `comet-db` (use the corresponding app service, database/user, and volume for `wiki-db`/`invidious-db` from `Caddy/quadlets/`):
+Example for `comet-db` (use the corresponding app service, database/user, and volume for `wiki-db`/`vikunja-db`/`invidious-db` from `Caddy/quadlets/`):
 
 First merge the quadlet change on `main`: update `Image=` to the new major digest with `python3 scripts/quadlet-images.py set comet-db.container <new-ref>` and point `Volume=` at a fresh named volume (for example `comet_db_data_pg19:/var/lib/postgresql:U`; PostgreSQL 18+ expects `/var/lib/postgresql`, not `/var/lib/postgresql/data`).
 
@@ -902,7 +943,7 @@ systemctl start caddy.service
 - Pocket ID's admin and initial-setup APIs are restricted to private client ranges, WireGuard peer subnets, plus an explicit home-admin IP allowlist at Caddy (`Caddy/sites/auth.conf`); use LAN/VPN or an allowlisted IP for administration. The explicit allowlist includes both the home IPv4 `/32` and IPv6 `/128` entries.
 - Comet's admin and configuration routes (`/admin*`, `/configure*`, `/<configure-link>/configure`) are likewise restricted to private client ranges, WireGuard peer subnets, plus the explicit home-admin IP allowlist at Caddy (`Caddy/sites/comet.conf`), in addition to their passwords. Use LAN/VPN or an allowlisted IP for administration; keep public API and health routes reachable. The explicit allowlist includes both the home IPv4 `/32` and IPv6 `/128` entries.
 - Admin/config endpoints of public-facing services must always be restricted to trusted networks as defense in depth, even when the upstream has password authentication. Keep the trusted-network matcher in sync with the home-admin IP allowlist and the WireGuard peer subnets (`10.8.0.0/24`, `fd10:8::/64`). If another VPN is added later, include its client range in the allowlists too.
-- The WAF layer is in place: the custom image embeds Coraza with OWASP CRS 4.31.0, and all six production sites run it detection-only (`SecRuleEngine DetectionOnly`, audit logging off) behind CrowdSec as a complement to IP-reputation bans; enforcement is a separate decision after the observation window. See [Coraza WAF (OWASP CRS, detection-only)](#coraza-waf-owasp-crs-detection-only).
+- The WAF layer is in place: the custom image embeds Coraza with OWASP CRS 4.31.0, and all seven production sites run it detection-only (`SecRuleEngine DetectionOnly`, audit logging off) behind CrowdSec as a complement to IP-reputation bans; enforcement is a separate decision after the observation window. See [Coraza WAF (OWASP CRS, detection-only)](#coraza-waf-owasp-crs-detection-only).
 - Open operational tasks (backups, external client verification, subsystem review) are tracked in [TODO.md](TODO.md).
 
 ## Troubleshooting
@@ -943,10 +984,16 @@ systemctl start caddy.service
 - If `/_admin` or another admin route returns 403 from Caddy, the client is outside private ranges, the WireGuard peer subnets, or the home-admin allowlist; connect from LAN/VPN or update the allowlist in `Caddy/sites/wiki.conf` and restart Caddy. If Pocket ID OIDC login fails, verify the client ID is `wiki`, the callback in Pocket ID exactly matches `https://wiki.altmann.it/_api/auth/<strategy-uuid>/callback` from the saved Wiki.js strategy, the user belongs to `wiki-users` or `wiki-admins` and those groups are allowed on the Pocket ID client, and `Trust X-Forwarded-* Proxy Headers` is enabled in Wiki.js.
 - If `homelab-update.service` fails with `wiki backup guard: pg_dump failed...` or `...empty dump`, the wiki database was unreachable or produced no output; the run aborted before changing any file. Fix `wiki-db` and rerun `systemctl start homelab-update.service`. For recovery from a bad upgrade, stop `wiki.service`, restore the latest `/etc/homelab/wiki-dumps/wiki-*.dump` into `wiki-db` (`pg_restore`), reinstall the previous pinned `wiki.container`, then `systemctl daemon-reload` and start `wiki-db.service wiki.service`.
 
+### Vikunja
+
+- If `https://todo.altmann.it/health` fails or the `vikunja` healthcheck is unhealthy, verify `vikunja-db` and `vikunja` (`podman healthcheck run vikunja-db vikunja`), that `/etc/vikunja/vikunja.env` exists, and that the three `vikunja-*` Podman secrets exist. Check `podman logs vikunja vikunja-db`; database connection errors usually mean the `vikunja-db-password` secret and the initialized PostgreSQL role do not match. The first startup runs migrations (allow up to the 300s unit start timeout) and may restart-loop until PostgreSQL finishes initializing — Vikunja does not retry the DB connection. Attachment errors usually mean the `vikunja_files` volume is not owned by UID 1000 (the `:U` volume option chowns a fresh volume; an existing volume created without it must be repaired from a helper container running as 1000).
+- If `/admin` or `/api/v1/admin/*` returns 403 from Caddy, the client is outside private ranges, the WireGuard peer subnets, or the home-admin allowlist; connect from LAN/VPN or update the allowlist in `Caddy/sites/todo.conf` and restart Caddy. If Pocket ID login fails, verify the client ID is `vikunja`, the callback in Pocket ID is exactly `https://todo.altmann.it/auth/openid/pocketid`, PKCE is off, and the user belongs to `vikunja-users` with that group allowed on the Pocket ID client. Local password login is intentionally disabled (`/api/v1/register` returns 404); recover accounts with the `vikunja user` CLI from the host.
+- If `homelab-update.service` fails with `vikunja backup guard: pg_dump failed...` or `...empty dump`, the vikunja database was unreachable or produced no output; the run aborted before changing any file. Fix `vikunja-db` and rerun `systemctl start homelab-update.service`. For recovery from a bad upgrade, stop `vikunja.service`, restore the latest `/etc/homelab/vikunja-dumps/vikunja-*.dump` into `vikunja-db` (`pg_restore`) together with the `vikunja_files` volume backup, reinstall the previous pinned `vikunja.container`, then `systemctl daemon-reload` and start `vikunja-db.service vikunja.service`.
+
 ### GitOps updater
 
 - If `homelab-update.service` fails with an image pull error for `ghcr.io/markaltmann/home-lab/...`, the GHCR package is private and the server has no read credential — see the GHCR access note in the [GitOps section](#automated-image-updates--host-deployment-gitops).
-- If a deployment was rolled back, the failure reason is in `journalctl -u homelab-update.service` (the lines before "rolling back"). The server keeps running the previous, still-pinned revision until you retry; fix the cause and run `systemctl start homelab-update.service`. Rollback does not undo Wiki.js schema migrations; restore the pre-upgrade dump and previous image if a Wiki.js upgrade breaks.
+- If a deployment was rolled back, the failure reason is in `journalctl -u homelab-update.service` (the lines before "rolling back"). The server keeps running the previous, still-pinned revision until you retry; fix the cause and run `systemctl start homelab-update.service`. Rollback does not undo Wiki.js or Vikunja schema migrations; restore the pre-upgrade dump and previous image if a Wiki.js/Vikunja upgrade breaks.
 
 ## Contributing
 

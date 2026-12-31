@@ -1,0 +1,52 @@
+[Unit]
+Description=Vikunja To-Do
+After=network-online.target vikunja-db.service
+Wants=network-online.target vikunja-db.service
+
+[Container]
+Image=docker.io/vikunja/vikunja:2.9.1@sha256:16a1048ae97df4a591b5f58e7481445c96a1fbc66bf63c0d76533259612f200a
+ContainerName=vikunja
+HostName=vikunja
+# Non-secret runtime configuration. DB password, service secret, and the Pocket ID
+# OIDC client secret come from Podman secrets (injected as env).
+EnvironmentFile=/etc/vikunja/vikunja.env
+Secret=vikunja-db-password,type=env,target=VIKUNJA_DATABASE_PASSWORD
+Secret=vikunja-service-secret,type=env,target=VIKUNJA_SERVICE_SECRET
+Secret=vikunja-oidc-client-secret,type=env,target=VIKUNJA_AUTH_OPENID_PROVIDERS_POCKETID_CLIENTSECRET
+# :U chowns a fresh volume to the configured container user (1000:1000); Vikunja
+# runs as UID 1000 and will not create/chown the files directory itself.
+Volume=vikunja_files:/app/vikunja/files:U
+Network=caddynet.network
+# Static IPs in the reserved range (.2 Caddy, .3 Pocket ID, .4 whoami, .5 SearXNG, .6 Invidious DB, .7 Companion, .8 Invidious, .9 Comet DB, .10 Comet, .13 wiki, .14 wiki-db).
+IP=172.19.0.12
+IP6=fd19:7e57:0:1::12
+# Static MAC keeps bridge ARP stable across container restarts.
+PodmanArgs=--mac-address=02:19:00:00:00:12
+# No PublishPort on purpose: Vikunja is only reachable through Caddy.
+ReadOnly=true
+ReadOnlyTmpfs=true
+Tmpfs=/tmp:rw,size=64m,mode=1777
+# Upstream image runs as UID 1000.
+User=1000
+Group=1000
+NoNewPrivileges=true
+DropCapability=ALL
+PidsLimit=512
+Memory=1g
+# The image ships a healthcheck subcommand hitting the API server on :3456.
+HealthCmd=CMD /app/vikunja/vikunja healthcheck
+HealthInterval=30s
+HealthTimeout=10s
+HealthRetries=3
+HealthStartPeriod=60s
+
+[Service]
+# Restart=always also covers the first-start race where Postgres is still
+# initializing: Vikunja does not retry the DB connection, it exits and systemd
+# restarts it until the database accepts connections.
+Restart=always
+# First start runs database migrations.
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target default.target
