@@ -185,6 +185,35 @@ podman_pull() { # image_ref
   fi
 }
 
+# True when a managed Caddy config file (root Caddyfile or any production
+# site fragment) differs between the checkout and what is deployed.
+caddy_config_changed() {
+  cmp -s "$CLONE_DIR/Caddy/Caddyfile" "$ETC_CADDY_DIR/Caddyfile" || return 0
+  local f
+  for f in "${SITES[@]}"; do
+    cmp -s "$CLONE_DIR/Caddy/sites/$f" "$ETC_CADDY_DIR/sites/$f" || return 0
+  done
+  return 1
+}
+
+# Validate the staged Caddy config with the freshly pulled pinned image before
+# any file change: an image without a needed module (e.g. Coraza) cannot parse
+# the config, and deploying it anyway would fail every 30 minutes.
+caddy_validate_config() {
+  local image
+  image=$(awk -F= '$1=="Image"{print $2; exit}' "$repo_quadlets/caddy.container")
+  [ -n "$image" ] || die "no Image= line in caddy.container"
+  local args=(--rm --network=none
+    -v "$CLONE_DIR/Caddy/Caddyfile:/etc/caddy/Caddyfile:ro,Z"
+    -v "$CLONE_DIR/Caddy/sites:/etc/caddy/sites:ro,Z")
+  if [ -f "$ETC_CADDY_DIR/.env" ]; then
+    args+=(--env-file "$ETC_CADDY_DIR/.env")
+  fi
+  log "validating staged Caddy config with $image"
+  podman run "${args[@]}" "$image" caddy validate \
+    --config /etc/caddy/Caddyfile --adapter caddyfile
+}
+
 # True when a wiki unit change is pending on an EXISTING deployment: a
 # deployed wiki-db.container exists and either wiki quadlet differs from main.
 # On a first deployment there is no database to protect, so the guard skips.
@@ -308,6 +337,13 @@ main() {
       exit 1
     fi
   done
+
+  # Validate staged Caddy config with the pinned image BEFORE the wiki backup
+  # guard, any backup, file change or restart: a config the image cannot parse
+  # (e.g. WAF directives on an image without the module) must abort here.
+  if caddy_config_changed; then
+    caddy_validate_config || die "staged Caddy config failed validation with the pinned image; aborting before any file changes"
+  fi
 
   # Wiki.js upgrades run irreversible schema migrations at startup. Dump and
   # verify the wiki database BEFORE any managed file change or restart.
