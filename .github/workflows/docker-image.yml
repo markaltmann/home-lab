@@ -70,6 +70,8 @@ jobs:
             CADDY_CROWDSEC_BOUNCER_COMMIT=${{ env.caddy-crowdsec-bouncer-commit }}
             CADDY_DNS_INWX_VERSION=${{ env.caddy-dns-inwx }}
             CADDY_DNS_INWX_COMMIT=${{ env.caddy-dns-inwx-commit }}
+            CADDY_CORAZA_WAF_VERSION=${{ env.caddy-coraza-waf }}
+            CADDY_CORAZA_WAF_COMMIT=${{ env.caddy-coraza-waf-commit }}
 
       - name: Push multi-arch image to GHCR
         id: push-image

@@ -5,10 +5,17 @@ FROM caddy:${VERSION}-builder AS builder
 
 ARG CADDY_DNS_INWX_COMMIT=0f77239a2ff4144dcbae5339535cfe4f539c3143
 ARG CADDY_CROWDSEC_BOUNCER_COMMIT=e9d2bdeb4832a356f431db0f8cd5fdae94ec544b
+ARG CADDY_CORAZA_WAF_COMMIT=e2e89e83348d9e88cca84c34421e9e5bbaf962b2
 
+# coraza v3.8.2 needs the kaptinlin/jsonschema v0.4.6 API, but the CrowdSec
+# bouncer's crowdsec v1.8.1 graph requires v0.7.7 (where that API was removed)
+# and crowdsec itself imports no kaptinlin code, so pin coraza's declared
+# version. Re-check this replace when the Coraza or bouncer pin changes.
 RUN xcaddy build \
     --with github.com/caddy-dns/inwx@${CADDY_DNS_INWX_COMMIT} \
-    --with github.com/hslatman/caddy-crowdsec-bouncer/http@${CADDY_CROWDSEC_BOUNCER_COMMIT}
+    --with github.com/hslatman/caddy-crowdsec-bouncer/http@${CADDY_CROWDSEC_BOUNCER_COMMIT} \
+    --with github.com/corazawaf/coraza-caddy/v2@${CADDY_CORAZA_WAF_COMMIT} \
+    --replace github.com/kaptinlin/jsonschema=github.com/kaptinlin/jsonschema@v0.4.6
 
 FROM cgr.dev/chainguard/wolfi-base
 
@@ -23,9 +30,11 @@ ARG CADDY_CROWDSEC_BOUNCER_VERSION
 ARG CADDY_CROWDSEC_BOUNCER_COMMIT
 ARG CADDY_DNS_INWX_VERSION
 ARG CADDY_DNS_INWX_COMMIT
+ARG CADDY_CORAZA_WAF_VERSION
+ARG CADDY_CORAZA_WAF_COMMIT
 
 LABEL org.opencontainers.image.title="caddy"
-LABEL org.opencontainers.image.description="Personal Caddy Container Image with INWX and Crowdsec modules included."
+LABEL org.opencontainers.image.description="Personal Caddy Container Image with INWX, Crowdsec and Coraza WAF modules included."
 LABEL org.opencontainers.image.url="ghcr.io/markaltmann/home-lab/caddy:latest"
 LABEL org.opencontainers.image.source="https://github.com/markaltmann/home-lab"
 LABEL org.opencontainers.image.version="${CADDY_VERSION}"
@@ -39,6 +48,8 @@ LABEL org.opencontainers.image.component.caddy-crowdsec-bouncer="${CADDY_CROWDSE
 LABEL org.opencontainers.image.component.caddy-crowdsec-bouncer.commit="${CADDY_CROWDSEC_BOUNCER_COMMIT}"
 LABEL org.opencontainers.image.component.caddy-dns-inwx="${CADDY_DNS_INWX_VERSION}"
 LABEL org.opencontainers.image.component.caddy-dns-inwx.commit="${CADDY_DNS_INWX_COMMIT}"
+LABEL org.opencontainers.image.component.caddy-coraza-waf="${CADDY_CORAZA_WAF_VERSION}"
+LABEL org.opencontainers.image.component.caddy-coraza-waf.commit="${CADDY_CORAZA_WAF_COMMIT}"
 
 COPY --from=builder /usr/bin/caddy /usr/bin/caddy
 

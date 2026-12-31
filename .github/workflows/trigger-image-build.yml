@@ -37,12 +37,19 @@ jobs:
           read -r inwx_tag inwx_sha < <(resolve_ref "https://github.com/caddy-dns/inwx.git")
           read -r caddy_tag caddy_sha < <(resolve_ref "https://github.com/caddyserver/caddy.git")
 
+          # Hold Coraza refs constant during the detection-only observation window;
+          # replace this block with resolve_ref when enforcement work begins.
+          coraza_waf_tag=$(awk -F= '$1 == "caddy-coraza-waf" { print $2 }' refs.txt)
+          coraza_waf_sha=$(awk -F= '$1 == "caddy-coraza-waf-commit" { print $2 }' refs.txt)
+
           echo "bouncer-tag=$bouncer_tag" >> $GITHUB_OUTPUT
           echo "bouncer-sha=$bouncer_sha" >> $GITHUB_OUTPUT
           echo "inwx-tag=$inwx_tag" >> $GITHUB_OUTPUT
           echo "inwx-sha=$inwx_sha" >> $GITHUB_OUTPUT
           echo "caddy-tag=$caddy_tag" >> $GITHUB_OUTPUT
           echo "caddy-sha=$caddy_sha" >> $GITHUB_OUTPUT
+          echo "coraza-waf-tag=$coraza_waf_tag" >> $GITHUB_OUTPUT
+          echo "coraza-waf-sha=$coraza_waf_sha" >> $GITHUB_OUTPUT
 
       - name: Update refs.txt
         id: update
@@ -55,6 +62,8 @@ jobs:
           printf 'caddy-crowdsec-bouncer-commit=%s\n' "${{ steps.refs.outputs.bouncer-sha }}" >> "$file"
           printf 'caddy-dns-inwx=%s\n' "${{ steps.refs.outputs.inwx-tag }}" >> "$file"
           printf 'caddy-dns-inwx-commit=%s\n' "${{ steps.refs.outputs.inwx-sha }}" >> "$file"
+          printf 'caddy-coraza-waf=%s\n' "${{ steps.refs.outputs.coraza-waf-tag }}" >> "$file"
+          printf 'caddy-coraza-waf-commit=%s\n' "${{ steps.refs.outputs.coraza-waf-sha }}" >> "$file"
 
       - name: Commit and push refs.txt
         id: commit

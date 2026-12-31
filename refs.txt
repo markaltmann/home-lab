@@ -5,3 +5,5 @@ caddy-crowdsec-bouncer=v0.15.2
 caddy-crowdsec-bouncer-commit=e9d2bdeb4832a356f431db0f8cd5fdae94ec544b
 caddy-dns-inwx=v0.4.1
 caddy-dns-inwx-commit=0f77239a2ff4144dcbae5339535cfe4f539c3143
+caddy-coraza-waf=v2.7.1
+caddy-coraza-waf-commit=e2e89e83348d9e88cca84c34421e9e5bbaf962b2
