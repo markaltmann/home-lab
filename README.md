@@ -706,8 +706,8 @@ cscli decisions remove --ip <your-home-ip>
 `main` is the desired state and is always fully digest-pinned; the server polls it and reconciles:
 
 1. Upstream Caddy or module versions change → `trigger-image-build.yml` updates `refs.txt` and dispatches `docker-image.yml`, which builds, pushes, and pins the new image digest in the quadlets.
-2. Upstream Pocket ID / SearXNG / PostgreSQL / Invidious Companion / Comet / Wiki.js / wg-portal images change → Dependabot opens a PR against `Caddy/quadlets/Containerfile`; after auto-merge, `sync-quadlet-images.yml` copies the new references into the `*.container` quadlets. Invidious's arm64 tag is updated manually in `Caddy/quadlets/Containerfile` when a new upstream build is needed, then synced with `scripts/quadlet-images.py`.
-3. On the server, `homelab-update.timer` runs `deploy/homelab-update.sh` every 30 minutes: fetch `main` → pull the exact pinned images (before touching any file) → run the wiki backup guard when `wiki-db.container`/`wiki.container` changed on an existing deployment → copy managed files (`Caddyfile`, production site fragments, production quadlets) → restart only the services whose files changed (Invidious DB/companion/app and Comet/Wiki.js DB-before-app order, other upstreams first, Caddy then wg-portal last) → verify (`systemctl is-active`, then the public health endpoints including `yt.altmann.it`, `comet.altmann.it`, `wiki.altmann.it` `/_live`+`/_ready`, and `vpn.altmann.it`). If verification fails, the previous files are restored, the affected services are restarted again (rollback), and the run exits non-zero. Wiki.js schema migrations are irreversible, so never rely on rollback for schema changes: restore the pre-upgrade dump plus the previous image instead.
+2. Upstream Pocket ID / SearXNG / PostgreSQL / Invidious Companion / Comet / Wiki.js / wg-portal images change → Dependabot opens a PR against `Caddy/quadlets/Containerfile`; after auto-merge, `sync-quadlet-images.yml` copies the new references into the `*.container` quadlets. Dependabot ignores PostgreSQL semver-major updates (`library/postgres`) because major versions need a manual dump/restore; patch/minor updates remain automatic. Invidious's arm64 tag is updated manually in `Caddy/quadlets/Containerfile` when a new upstream build is needed, then synced with `scripts/quadlet-images.py`.
+3. On the server, `homelab-update.timer` runs `deploy/homelab-update.sh` every 30 minutes: fetch `main` → refuse PostgreSQL major image changes on existing DB quadlets before doing anything → pull the exact pinned images (before touching any file) → run the wiki backup guard when `wiki-db.container`/`wiki.container` changed on an existing deployment → copy managed files (`Caddyfile`, production site fragments, production quadlets) → restart only the services whose files changed (Invidious DB/companion/app and Comet/Wiki.js DB-before-app order, other upstreams first, Caddy then wg-portal last) → verify (`systemctl is-active`, then the public health endpoints including `yt.altmann.it`, `comet.altmann.it`, `wiki.altmann.it` `/_live`+`/_ready`, and `vpn.altmann.it`). If verification fails, the previous files are restored, the affected services are restarted again (rollback), and the run exits non-zero. Wiki.js schema migrations are irreversible, so never rely on rollback for schema changes: restore the pre-upgrade dump plus the previous image instead.
 
 ### Installing the updater (one time)
 
@@ -734,10 +734,50 @@ ls /etc/homelab/wiki-dumps/                       # retained pre-upgrade Wiki.js
 - Changes to `deploy/homelab-update.sh` itself are not self-applied: after a commit that changes the updater script, reinstall it on the server (`install -m 755 deploy/homelab-update.sh /usr/local/bin/homelab-update.sh`) before the next run. Changes to managed config files and quadlets are applied automatically.
 - The updater only manages `Caddyfile`, the production site fragments (`auth.conf`, `searxng.conf`, `invidious.conf`, `comet.conf`, `vpn.conf`, `wiki.conf`), and the production quadlets (`caddy.container`, `pocket-id.container`, `searxng.container`, `invidious-db.container`, `invidious-companion.container`, `invidious.container`, `comet-db.container`, `comet.container`, `wiki-db.container`, `wiki.container`, `wg-portal.container`, `caddynet.network`). It never touches `/etc/caddy/.env`, `/etc/pocket-id/`, `/etc/invidious/`, `/etc/comet/`, `/etc/wiki/`, `/etc/wg-portal/`, `/etc/wireguard/`, Podman secrets, the Hetzner Cloud Firewall or any host firewall/nftables rules, CrowdSec, or sysctl settings. The `whoami`/`hello` smoke-test examples are deliberately not deployed.
 - Wiki.js backup guard: when `wiki-db.container` or `wiki.container` differs from `main` on an existing deployment, `homelab-update.sh` dumps the database with `podman exec wiki-db pg_dump -U wiki -d wiki -Fc` to `/etc/homelab/wiki-dumps/` (mode `600`, retained and never pruned) before touching any managed file or restarting any service. If the dump fails or is empty the run aborts before any file changes; the guard is skipped only on a first deployment (no deployed `wiki-db.container` yet). Wiki.js schema migrations are irreversible, so never rely on updater rollback for schema changes: restore the pre-upgrade dump and the previous image instead.
+- PostgreSQL major upgrades: `comet-db`, `wiki-db`, and `invidious-db` reject data directories from another major version at startup, so the updater refuses any PostgreSQL major image change before pulling or modifying files, and Dependabot ignores semver-major PostgreSQL updates. Follow [PostgreSQL major upgrades](#postgresql-major-upgrades) instead.
 - A change to `caddynet.network` is never applied automatically (a bridge cannot be re-created while containers are attached). The run fails loudly instead and prints the manual steps. After installing the updated `caddynet.network`, run `systemctl daemon-reload` and recreate the network so the updater can continue.
 - GHCR access: the custom Caddy package is currently **public**, so the server pulls it anonymously. If you change it to private, either restore public visibility or store a read credential on the server:
   `podman login --authfile /etc/containers/auth.json ghcr.io -u <user>` with a classic PAT that has `read:packages`, then `chmod 600 /etc/containers/auth.json`. Without access the updater fails before changing anything.
 - With Dependabot auto-merge enabled, image updates reach the server without human review; health checks plus rollback are the safety net. If you prefer reviewing image updates manually, restrict `dependabot-auto-merge.yml` (or remove the `docker` group from it).
+
+### PostgreSQL major upgrades
+
+PostgreSQL major versions (`17`, `18`, `19`, ...) use incompatible data directories. Do not rely on the updater or hand-edit a DB quadlet to jump majors: `homelab-update.sh` will refuse it and Dependabot ignores semver-major `library/postgres` updates. Upgrade manually with a dump/restore into a fresh named volume, keeping the old volume until verified.
+
+Example for `comet-db` (use the corresponding app service, database/user, and volume for `wiki-db`/`invidious-db` from `Caddy/quadlets/`):
+
+First merge the quadlet change on `main`: update `Image=` to the new major digest with `python3 scripts/quadlet-images.py set comet-db.container <new-ref>` and point `Volume=` at a fresh named volume (for example `comet_db_data_pg19:/var/lib/postgresql:U`; PostgreSQL 18+ expects `/var/lib/postgresql`, not `/var/lib/postgresql/data`).
+
+```sh
+# 1. Pause automatic updates and stop the app (keep the old DB running for the dump).
+systemctl stop homelab-update.timer comet.service
+
+# 2. Dump and verify the archive.
+mkdir -p /etc/homelab/pg-dumps && chmod 700 /etc/homelab/pg-dumps
+dump=/etc/homelab/pg-dumps/comet-pg18-$(date -u +%Y%m%dT%H%M%SZ).dump
+podman exec comet-db pg_dump -U comet -d comet -Fc > "$dump"
+chmod 600 "$dump"
+podman exec -i comet-db pg_restore --list < "$dump" >/dev/null
+
+# 3. Fetch the merged quadlet from main, stop the old database, install/start the new one.
+git -C /opt/homelab fetch origin main
+git -C /opt/homelab checkout --detach origin/main
+systemctl stop comet-db.service
+install -m 644 /opt/homelab/Caddy/quadlets/comet-db.container /etc/containers/systemd/comet-db.container
+systemctl daemon-reload
+systemctl start comet-db.service
+# Wait until: podman inspect comet-db --format '{{.State.Health.Status}}' -> healthy
+
+# 4. Restore into the new empty database, then start the app.
+podman exec -i comet-db pg_restore -U comet -d comet --exit-on-error < "$dump"
+systemctl start comet.service
+
+# 5. Verify the app, then re-enable the updater and reconcile the revision once.
+systemctl start homelab-update.timer
+systemctl start homelab-update.service
+```
+
+After verification, remove the old volume manually if no rollback copy is needed. Repeat for `wiki-db` (`wiki`/`wiki`) and `invidious-db` (`invidious`/`invidious`), using a fresh volume name per major (for example `invidious_db_data_pg19:/var/lib/postgresql:U`; the old PG17 volume is mounted at `/var/lib/postgresql/data`).
 
 ## Inbound IPv6 (client access)
 

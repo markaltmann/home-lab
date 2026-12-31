@@ -199,6 +199,38 @@ wiki_units_changed() {
   return 1
 }
 
+postgres_major() { # image_ref
+  local ref=$1 tag
+  case "$ref" in
+    *postgres:*) ;;
+    *) return 1 ;;
+  esac
+  tag=${ref##*postgres:}
+  tag=${tag%%@*}
+  if [[ "$tag" =~ ^([0-9]+) ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+    return 0
+  fi
+  return 1
+}
+
+# PostgreSQL majors have incompatible data directories; never let an automatic
+# update replace one major with another (which crash-loops the DB on startup).
+check_postgres_majors() { # repo_quadlets
+  local repo_quadlets=$1 quadlet dest old_ref new_ref old_major new_major
+  for quadlet in comet-db.container wiki-db.container invidious-db.container; do
+    dest="$ETC_SYSTEMD_DIR/$quadlet"
+    [ -e "$dest" ] || continue
+    old_ref=$(awk -F= '$1=="Image"{print $2; exit}' "$dest")
+    new_ref=$(awk -F= '$1=="Image"{print $2; exit}' "$repo_quadlets/$quadlet")
+    if old_major=$(postgres_major "$old_ref"); then
+      if ! new_major=$(postgres_major "$new_ref") || [ "$old_major" != "$new_major" ]; then
+        die "refusing PostgreSQL major upgrade for $quadlet ($old_major -> ${new_major:-unknown}); PostgreSQL majors need a manual dump/restore. See README.md \"PostgreSQL major upgrades\"."
+      fi
+    fi
+  done
+}
+
 # Dump the wiki database before any wiki unit file is changed or restarted.
 # Wiki.js runs irreversible schema migrations at startup, so the rollback path
 # cannot undo an upgrade — this dump is the only recovery point. Fails the
@@ -256,6 +288,9 @@ main() {
   if ! cmp -s "$repo_quadlets/$NETWORK_QUADLET" "$ETC_SYSTEMD_DIR/$NETWORK_QUADLET"; then
     die "$NETWORK_QUADLET changed on main ($target_rev). Redeploy manually: stop caddy/pocket-id/searxng/invidious/comet services, 'systemctl stop caddynet-network.service', install the new file, 'systemctl daemon-reload', then start network -> upstreams -> caddy."
   fi
+
+  # PostgreSQL majors need a manual dump/restore; fail before changing anything.
+  check_postgres_majors "$repo_quadlets"
 
   # 1. Pull every pinned image BEFORE touching any file (fail-safe).
   local quadlet ref

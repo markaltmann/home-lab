@@ -42,3 +42,8 @@ updates:
     # private, so Dependabot cannot query it without registry credentials).
     ignore:
       - dependency-name: "ghcr.io/markaltmann/home-lab/caddy"
+      # PostgreSQL major upgrades need a manual dump/restore (incompatible data
+      # directories); patch/minor updates stay automatic.
+      - dependency-name: "library/postgres"
+        update-types:
+          - "version-update:semver-major"
