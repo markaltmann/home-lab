@@ -9,7 +9,7 @@
 # Do not build this file directly; it exists only as the Dependabot manifest.
 
 # quadlet: caddy.container
-FROM ghcr.io/markaltmann/home-lab/caddy:latest@sha256:949be7a92461258120083d25fe497175b3ac6f6c0af3e32d44b62caaae676909
+FROM ghcr.io/markaltmann/home-lab/caddy:latest@sha256:96c0c94b49c396621feae120276cee78dad984ebd0ad5520d659a10e0ac19468
 
 # quadlet: pocket-id.container
 FROM ghcr.io/pocket-id/pocket-id:v3.6.0@sha256:ac9641f9d6edf9f98f02aa946706206fea63ffe18e8d7c05fe142c8f03b9de21
