@@ -1,6 +1,9 @@
 # global settings
 {
 	admin off
+	# coraza_waf is a custom handler directive; give it an explicit position in
+	# the directive order. Production routes still pin crowdsec -> waf explicitly.
+	order coraza_waf first
 	# ACME INWX DNS Provider
 	acme_dns inwx {
 		username "{$INWX_USERNAME}"
@@ -55,6 +58,22 @@
 	log {
 		output stdout
 		format json
+	}
+}
+
+# Detection-only OWASP Coraza WAF with the embedded CRS. Imported into every
+# production route after `crowdsec`. DetectionOnly never blocks requests; audit
+# logging stays off so no request/response data is retained.
+(waf_detection) {
+	coraza_waf {
+		load_owasp_crs
+		directives `
+			Include @coraza.conf-recommended
+			Include @crs-setup.conf.example
+			Include @owasp_crs/*.conf
+			SecRuleEngine DetectionOnly
+			SecAuditEngine Off
+		`
 	}
 }
 
