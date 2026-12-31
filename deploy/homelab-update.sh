@@ -210,7 +210,10 @@ caddy_validate_config() {
     args+=(--env-file "$ETC_CADDY_DIR/.env")
   fi
   log "validating staged Caddy config with $image"
-  podman run "${args[@]}" "$image" caddy validate \
+  # Deviation from the plan's literal snippet: the image ENTRYPOINT is already
+  # /usr/bin/caddy, so podman args append to it — passing a literal "caddy"
+  # command would run "/usr/bin/caddy caddy validate" (unknown command).
+  podman run "${args[@]}" "$image" validate \
     --config /etc/caddy/Caddyfile --adapter caddyfile
 }
 

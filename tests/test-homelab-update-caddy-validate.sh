@@ -111,10 +111,10 @@ run_update() {
     bash "$REPO_ROOT/deploy/homelab-update.sh"
 }
 
-# Counted podman validation calls ("run ... caddy validate").
+# Counted podman validation calls ("run ... validate --config ...").
 count_validate() {
   [ -f "$SDIR/calls.log" ] || { printf '0\n'; return 0; }
-  grep -c '^run .* caddy validate' "$SDIR/calls.log" || true
+  grep -c '^run .* validate --config' "$SDIR/calls.log" || true
 }
 
 assert_no_restarts() {
@@ -147,8 +147,13 @@ if ! out=$(run_update 2>&1); then
   fail "scenario 1: update failed unexpectedly: $out"
 fi
 [ "$(count_validate)" -eq 1 ] || fail "scenario 1: expected exactly 1 caddy validate call, got $(count_validate)"
-grep -q '^run .* stub:1 caddy validate' "$SDIR/calls.log" \
+# Pin the corrected shape: the image ENTRYPOINT is already /usr/bin/caddy, so
+# a literal "caddy" command arg would yield "/usr/bin/caddy caddy validate".
+grep -q '^run .* stub:1 validate --config' "$SDIR/calls.log" \
   || fail "scenario 1: validation did not use the pinned caddy image ref from caddy.container"
+if grep -q ' caddy validate' "$SDIR/calls.log"; then
+  fail "scenario 1: validate call contains a literal 'caddy' command (image ENTRYPOINT is already caddy)"
+fi
 cmp -s "$SDIR/seed/Caddy/sites/auth.conf" "$SDIR/etc/caddy/sites/auth.conf" \
   || fail "scenario 1: auth.conf was not deployed"
 [ "$(<"$SDIR/state/deployed-rev")" = "$REV2" ] || fail "scenario 1: deployed-rev not updated to rev2"
