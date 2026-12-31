@@ -18,13 +18,13 @@ Open tasks that require host/external administration outside the GitOps updater.
 
 ## Coraza WAF (detection-only)
 
-Repository work (pinned `coraza-caddy` module + embedded CRS 4.31.0, updater Caddy-config preflight, detection-only activation for the six production sites, contract tests) is code-complete on branch `feature/coraza-waf-image`, pending merge. All host/deployment work below stays open until done:
+Repository work (pinned `coraza-caddy` module + embedded CRS 4.31.0, updater Caddy-config preflight, detection-only activation for the six production sites, contract tests) is merged and deployed in two stages (image pin `dcfacce`, activation `d643efb`). Observation and enforcement decisions remain open:
 
-- [ ] Deploy the image/module stage first: merge the `refs.txt`/Dockerfile/workflow changes, let CI build the image and commit the digest pin, let the updater reconcile, then verify `podman exec caddy caddy list-modules | grep http.handlers.waf` and Caddy health. The activation config must not reach `main` before this.
-- [ ] Reinstall `/usr/local/bin/homelab-update.sh` (the updater does not self-update) so the Caddy config preflight guard is active before the activation stage lands.
-- [ ] Install the host-managed journald override: `deploy/caddy-journald-rate-limit.conf` → `/etc/systemd/system/caddy.service.d/30-coraza-log-rate.conf`, then `systemctl daemon-reload && systemctl restart caddy.service`; confirm `cscli metrics show acquisition` still receives Caddy access logs (the updater does not manage this file).
-- [ ] Activate detection-only (merge the `waf_detection` snippet + site imports only after the image stage is reconciled) and verify all updater health checks, normal traffic on all six production sites, and that a deliberately suspicious request is logged but not blocked; compare Caddy memory/CPU before/after.
-- [ ] Observe for at least seven days of normal use; review matched rule IDs (`journalctl -u caddy.service -o cat --since -24h | grep -E '\[id "[0-9]+"\]'`), recording rule ID, hostname, path, HTTP method, and why each request was legitimate before adding any exclusion; review login/admin paths first.
+- [x] Deploy the image/module stage first (2026-12-31): merged `refs.txt`/Dockerfile/workflow changes, CI built the image and committed digest pin `dcfacce`, updater reconciled, and `podman exec caddy caddy list-modules | grep http.handlers.waf` plus Caddy health verified before activation.
+- [x] Reinstall `/usr/local/bin/homelab-update.sh` (the updater does not self-update) so both the PostgreSQL major-version guard and Caddy config preflight guard are active.
+- [x] Install the host-managed journald override: `deploy/caddy-journald-rate-limit.conf` → `/etc/systemd/system/caddy.service.d/30-coraza-log-rate.conf`; verified `LogRateLimitIntervalUSec=0` and `cscli metrics show acquisition` still receives Caddy access logs (the updater does not manage this file).
+- [x] Activate detection-only (2026-12-31): updater validated the staged config with the pinned image, applied the `waf_detection` snippet + site imports, and restarted `caddy.service`; all health checks and normal traffic on all six production sites passed, and a suspicious request returned 200 while logging CRS rule 942100. Current Caddy footprint ~63 MB RSS, no OOM/restarts (no pre-activation baseline was captured).
+- [ ] Observe for at least seven days of normal use starting 2026-12-31; review matched rule IDs (`journalctl -u caddy.service -o cat --since -24h | grep -E '\[id "[0-9]+"\]'`), recording rule ID, hostname, path, HTTP method, and why each request was legitimate before adding any exclusion; review login/admin paths first.
 - [ ] Decide on enforcement (`SecRuleEngine On`) separately after the observation window; only then unfreeze the `caddy-coraza-waf*` refs (restore upstream resolution in `trigger-image-build.yml`).
 
 ## SearXNG
@@ -60,5 +60,5 @@ Repository work (pinned `coraza-caddy` module + embedded CRS 4.31.0, updater Cad
 ## GitOps / PostgreSQL upgrades
 
 - [x] Prevent automatic PostgreSQL major upgrades (2026-12-31 incident): restored `comet-db`/`wiki-db` PostgreSQL 18 and `invidious-db` PostgreSQL 17 pins, made Dependabot ignore semver-major `library/postgres` updates, added an updater preflight refusal for DB major changes before pulling or touching files, and documented the manual dump/restore procedure in README "PostgreSQL major upgrades".
-- [ ] After this fix lands on `main` (the updated `/usr/local/bin/homelab-update.sh` is already installed on the host): re-enable `homelab-update.timer` and verify the updater records the revision without changing the DB images.
+- [x] Verified 2026-12-31 after the fix reached `main` and the updated `/usr/local/bin/homelab-update.sh` was installed: `homelab-update.timer` is active and updater runs recorded revisions without changing the DB images.
 - [ ] Perform the manual PostgreSQL major upgrades (`comet-db`/`wiki-db` 18 → 19, `invidious-db` 17 → 19) when desired, using a fresh volume per the README procedure and keeping the old volume until verified.
