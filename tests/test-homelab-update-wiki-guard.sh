@@ -32,6 +32,9 @@ new_fixture() { # name
     n=$((n + 1))
     printf '[Container]\nImage=stub:%s\n' "$n" > "$SDIR/seed/Caddy/quadlets/$q.container"
   done
+  printf '[Container]\nImage=docker.io/library/postgres:18-alpine@sha256:comet-old\n' > "$SDIR/seed/Caddy/quadlets/comet-db.container"
+  printf '[Container]\nImage=docker.io/library/postgres:18-alpine@sha256:wiki-old\n' > "$SDIR/seed/Caddy/quadlets/wiki-db.container"
+  printf '[Container]\nImage=docker.io/library/postgres:17@sha256:invidious-old\n' > "$SDIR/seed/Caddy/quadlets/invidious-db.container"
   git -C "$SDIR/seed" add -A
   git -C "$SDIR/seed" commit -q -m rev1
   git -C "$SDIR/seed" remote add origin "$SDIR/remote.git"
@@ -214,4 +217,36 @@ cmp -s "$SDIR/seed/Caddy/quadlets/wiki.container" "$SDIR/etc/containers/systemd/
   || fail "scenario 5: wiki.container not installed"
 [ "$(<"$SDIR/state/deployed-rev")" = "$REV1" ] || fail "scenario 5: deployed-rev not recorded"
 
-echo "all wiki backup guard scenarios passed"
+# Scenario 6: PostgreSQL major change aborts before pulls/files/restarts.
+new_fixture scenario6
+predeploy
+sed -i 's/postgres:17@sha256:invidious-old/postgres:19@sha256:invidious-new/' \
+  "$SDIR/seed/Caddy/quadlets/invidious-db.container"
+commit_push rev2
+WIKI_MODE=ok
+if out=$(run_update 2>&1); then
+  fail "scenario 6: update unexpectedly succeeded on PostgreSQL major change"
+fi
+printf '%s\n' "$out" | grep -q 'refusing PostgreSQL major' \
+  || fail "scenario 6: missing PostgreSQL major guard message: $out"
+assert_rev1_quadlet invidious-db.container "$SDIR/etc/containers/systemd/invidious-db.container"
+assert_no_restarts "scenario 6"
+assert_no_dumps "scenario 6"
+[ ! -s "$SDIR/calls.log" ] || fail "scenario 6: ran podman/systemctl/curl before failing: $(cat "$SDIR/calls.log")"
+
+# Scenario 7: same-major PostgreSQL digest update proceeds.
+new_fixture scenario7
+predeploy
+sed -i 's/postgres:18-alpine@sha256:comet-old/postgres:18-alpine@sha256:comet-new/' \
+  "$SDIR/seed/Caddy/quadlets/comet-db.container"
+commit_push rev2
+WIKI_MODE=ok
+if ! out=$(run_update 2>&1); then
+  fail "scenario 7: same-major update failed unexpectedly: $out"
+fi
+cmp -s "$SDIR/seed/Caddy/quadlets/comet-db.container" \
+  "$SDIR/etc/containers/systemd/comet-db.container" \
+  || fail "scenario 7: same-major comet-db.container was not deployed"
+[ "$(<"$SDIR/state/deployed-rev")" = "$REV2" ] || fail "scenario 7: deployed-rev not updated to rev2"
+
+echo "all updater wiki guard and PostgreSQL guard scenarios passed"
