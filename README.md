@@ -1,6 +1,6 @@
 # HomeLab
 
-Personal homelab infrastructure, services configuration, and custom Caddy container image bundling INWX DNS and CrowdSec bouncer modules.
+Personal homelab infrastructure, services configuration, and custom Caddy container image bundling INWX DNS, CrowdSec bouncer, and Coraza WAF modules.
 
 [![Scorecard supply-chain security](https://github.com/markaltmann/home-lab/actions/workflows/scorecard.yml/badge.svg)](https://github.com/markaltmann/home-lab/actions/workflows/scorecard.yml) [![Build Multi-Arch Caddy Image](https://github.com/markaltmann/home-lab/actions/workflows/docker-image.yml/badge.svg)](https://github.com/markaltmann/home-lab/actions/workflows/docker-image.yml)
 
@@ -31,6 +31,7 @@ Quick links:
   - [WireGuard VPN (wg-portal)](#wireguard-vpn-wg-portal)
   - [Wiki.js (wiki.altmann.it)](#wikijs-wikialtmannit)
   - [CrowdSec integration](#crowdsec-integration)
+  - [Coraza WAF (OWASP CRS, detection-only)](#coraza-waf-owasp-crs-detection-only)
   - [Kernel settings for HTTP/3 (QUIC)](#kernel-settings-for-http3-quic)
 - [Verification checklist (fresh server, first bring-up)](#verification-checklist-fresh-server-first-bring-up)
 - [Automated image updates & host deployment (GitOps)](#automated-image-updates--host-deployment-gitops)
@@ -82,8 +83,8 @@ Per-service details:
 | `Caddy/.env.tmpl` | Template for required environment variables (copy to `Caddy/.env` for local testing). |
 | `refs.txt` | Version references used by CI to label and build the image. |
 | `scripts/quadlet-images.py` | Keeps `Caddy/quadlets/Containerfile` and the `*.container` quadlets in sync. |
-| `deploy/` | Host-side GitOps updater (`homelab-update.sh` + systemd service/timer) that pulls pinned images and restarts changed services, host-side `smart-ipv6-rotator` service/timer for rotating Google/YouTube IPv6 egress, and host-managed WireGuard NAT/sysctl templates (`wireguard-nftables.nft`, `wireguard-nftables.service`, `wireguard-sysctl.conf`). |
-| `tests/` | Bash integration tests (`test-homelab-update-wiki-guard.sh`) covering the updater's wiki backup guard and restart ordering. |
+| `deploy/` | Host-side GitOps updater (`homelab-update.sh` + systemd service/timer) that pulls pinned images and restarts changed services, host-side `smart-ipv6-rotator` service/timer for rotating Google/YouTube IPv6 egress, host-managed WireGuard NAT/sysctl templates (`wireguard-nftables.nft`, `wireguard-nftables.service`, `wireguard-sysctl.conf`), and the host-managed Caddy journald rate-limit override template (`caddy-journald-rate-limit.conf`). |
+| `tests/` | Bash integration tests: `test-homelab-update-wiki-guard.sh` (updater wiki backup guard and restart ordering), `test-homelab-update-caddy-validate.sh` (updater Caddy config preflight), and `test-caddy-coraza-build.sh`/`test-caddy-coraza-config.sh` (pinned Coraza module and detection-only activation contracts). |
 
 ## Local development
 
@@ -509,6 +510,39 @@ labels:
 
 - Confirm `cscli metrics show acquisition` lists the journald sources with parsed lines and `cscli collections list` shows all four collections enabled.
 
+### Coraza WAF (OWASP CRS, detection-only)
+
+The custom Caddy image embeds [Coraza](https://github.com/corazawaf/coraza-caddy) (`github.com/corazawaf/coraza-caddy/v2` v2.7.1, pinned by tag + immutable commit in `refs.txt` and reported in the image labels) together with the OWASP Core Rule Set 4.31.0 it ships. There is no separate WAF container, no CRS volume, and no rule sync — the rules live in the binary.
+
+`Caddy/Caddyfile` defines the shared `(waf_detection)` snippet; each of the six production site fragments (`auth`, `searxng`, `invidious`, `comet`, `vpn`, `wiki`) imports it inside its `route` immediately **after** `crowdsec`, so CrowdSec stays the first layer and Coraza inspects every request the bouncer allows (including trusted/admin traffic). The smoke-test examples `hello.conf`/`whoami.conf` are not deployed and do not import it:
+
+```caddyfile
+route {
+    crowdsec
+    import waf_detection
+    # ... existing site matchers / reverse_proxy
+}
+```
+
+The snippet runs `SecRuleEngine DetectionOnly` (rule matches are logged, nothing is ever blocked) and `SecAuditEngine Off` (no body-bearing audit log — detection-only logging must not become a sensitive-data sink).
+
+**Two-stage rollout.** The image/module stage must be deployed first: merge the `refs.txt`/Dockerfile/workflow changes, let CI build the image and commit the digest pin, and let the updater reconcile the host — verify with `podman exec caddy caddy list-modules | grep http.handlers.waf` — before the activation config (snippet + imports) reaches `main`. As a mechanical backstop, `homelab-update.sh` validates the staged `Caddyfile`/`sites/` with the freshly pulled pinned image (`caddy validate` in a throwaway container) **before** any backup, file change, or restart, so a WAF configuration can never reach an image without the module. The updater script does not self-update: reinstall `/usr/local/bin/homelab-update.sh` after the commit that adds the preflight guard lands on `main`.
+
+**journald rate-limit override (host-managed).** CRS can emit many rule-match lines per request; journald's default per-service rate limit could drop both the WAF findings and the JSON access logs the host CrowdSec agent parses. Install `deploy/caddy-journald-rate-limit.conf` as `/etc/systemd/system/caddy.service.d/30-coraza-log-rate.conf`, then `systemctl daemon-reload && systemctl restart caddy.service`. The updater does not copy or manage this file. Afterwards confirm acquisition still works: `cscli metrics show acquisition` lists the caddy journald source, and normal traffic keeps producing access logs in `journalctl -u caddy.service`.
+
+**Log review and tuning (detection-only window).**
+
+```sh
+journalctl -u caddy.service -o cat --since -24h | grep -E '\[id "[0-9]+"\]'
+journalctl -u caddy.service -o cat --since -7d | grep -E 'WAF rule|Coraza|\[id "[0-9]+"\]'
+```
+
+- No site-specific CRS exclusions without a legitimate request example **and** the matched rule ID: record rule ID, hostname, path, HTTP method, and why the request was legitimate before changing rules.
+- Do not disable a broad CRS category based on one event; prefer narrow, evidence-backed exclusions; keep CRS default parity where possible so later enforcement is predictable.
+- Review login/admin paths first: rule-match logs can include truncated matched-data fragments (e.g. POST fields); tune the specific rule/path rather than turning off body inspection globally.
+
+**Rollback** is configuration-only: remove the `import waf_detection` lines (or restore the previous fragments) and let the updater restart Caddy; the image module is inert when unconfigured. During the observation window the scheduled reference workflow holds the two `caddy-coraza-waf*` refs constant (frozen by `tests/test-caddy-coraza-build.sh`) so the false-positive baseline is measured against one CRS version; unfreeze after the enforcement decision.
+
 ### Kernel settings for HTTP/3 (QUIC)
 
 Caddy serves HTTP/3 on 443/udp; the kernel defaults for the UDP buffers are too small. Add to `/etc/sysctl.conf` on the host and reboot or `sysctl -p`:
@@ -548,7 +582,7 @@ curl --noproxy '*' -6 -sS -o /dev/null -w '%{http_code}\n' \
 
 ```sh
 podman exec caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
-podman exec caddy caddy list-modules | grep -E "inwx|crowdsec"   # modules built in
+podman exec caddy caddy list-modules | grep -E "inwx|crowdsec|waf"   # modules built in (INWX DNS, CrowdSec bouncer, Coraza WAF handler)
 ```
 
 4. TLS via INWX — watch issuance in the logs and on disk:
@@ -707,7 +741,7 @@ cscli decisions remove --ip <your-home-ip>
 
 1. Upstream Caddy or module versions change → `trigger-image-build.yml` updates `refs.txt` and dispatches `docker-image.yml`, which builds, pushes, and pins the new image digest in the quadlets.
 2. Upstream Pocket ID / SearXNG / PostgreSQL / Invidious Companion / Comet / Wiki.js / wg-portal images change → Dependabot opens a PR against `Caddy/quadlets/Containerfile`; after auto-merge, `sync-quadlet-images.yml` copies the new references into the `*.container` quadlets. Dependabot ignores PostgreSQL semver-major updates (`library/postgres`) because major versions need a manual dump/restore; patch/minor updates remain automatic. Invidious's arm64 tag is updated manually in `Caddy/quadlets/Containerfile` when a new upstream build is needed, then synced with `scripts/quadlet-images.py`.
-3. On the server, `homelab-update.timer` runs `deploy/homelab-update.sh` every 30 minutes: fetch `main` → refuse PostgreSQL major image changes on existing DB quadlets before doing anything → pull the exact pinned images (before touching any file) → run the wiki backup guard when `wiki-db.container`/`wiki.container` changed on an existing deployment → copy managed files (`Caddyfile`, production site fragments, production quadlets) → restart only the services whose files changed (Invidious DB/companion/app and Comet/Wiki.js DB-before-app order, other upstreams first, Caddy then wg-portal last) → verify (`systemctl is-active`, then the public health endpoints including `yt.altmann.it`, `comet.altmann.it`, `wiki.altmann.it` `/_live`+`/_ready`, and `vpn.altmann.it`). If verification fails, the previous files are restored, the affected services are restarted again (rollback), and the run exits non-zero. Wiki.js schema migrations are irreversible, so never rely on rollback for schema changes: restore the pre-upgrade dump plus the previous image instead.
+3. On the server, `homelab-update.timer` runs `deploy/homelab-update.sh` every 30 minutes: fetch `main` → refuse PostgreSQL major image changes on existing DB quadlets before doing anything → pull the exact pinned images (before touching any file) → validate the staged `Caddyfile`/site fragments with the freshly pulled pinned image when any Caddy config changed (abort before any file change if the image cannot parse it — this keeps WAF configuration from reaching an image without the module) → run the wiki backup guard when `wiki-db.container`/`wiki.container` changed on an existing deployment → copy managed files (`Caddyfile`, production site fragments, production quadlets) → restart only the services whose files changed (Invidious DB/companion/app and Comet/Wiki.js DB-before-app order, other upstreams first, Caddy then wg-portal last) → verify (`systemctl is-active`, then the public health endpoints including `yt.altmann.it`, `comet.altmann.it`, `wiki.altmann.it` `/_live`+`/_ready`, and `vpn.altmann.it`). If verification fails, the previous files are restored, the affected services are restarted again (rollback), and the run exits non-zero. Wiki.js schema migrations are irreversible, so never rely on rollback for schema changes: restore the pre-upgrade dump plus the previous image instead.
 
 ### Installing the updater (one time)
 
@@ -732,7 +766,7 @@ ls /etc/homelab/wiki-dumps/                       # retained pre-upgrade Wiki.js
 ### Notes and limitations
 
 - Changes to `deploy/homelab-update.sh` itself are not self-applied: after a commit that changes the updater script, reinstall it on the server (`install -m 755 deploy/homelab-update.sh /usr/local/bin/homelab-update.sh`) before the next run. Changes to managed config files and quadlets are applied automatically.
-- The updater only manages `Caddyfile`, the production site fragments (`auth.conf`, `searxng.conf`, `invidious.conf`, `comet.conf`, `vpn.conf`, `wiki.conf`), and the production quadlets (`caddy.container`, `pocket-id.container`, `searxng.container`, `invidious-db.container`, `invidious-companion.container`, `invidious.container`, `comet-db.container`, `comet.container`, `wiki-db.container`, `wiki.container`, `wg-portal.container`, `caddynet.network`). It never touches `/etc/caddy/.env`, `/etc/pocket-id/`, `/etc/invidious/`, `/etc/comet/`, `/etc/wiki/`, `/etc/wg-portal/`, `/etc/wireguard/`, Podman secrets, the Hetzner Cloud Firewall or any host firewall/nftables rules, CrowdSec, or sysctl settings. The `whoami`/`hello` smoke-test examples are deliberately not deployed.
+- The updater only manages `Caddyfile`, the production site fragments (`auth.conf`, `searxng.conf`, `invidious.conf`, `comet.conf`, `vpn.conf`, `wiki.conf`), and the production quadlets (`caddy.container`, `pocket-id.container`, `searxng.container`, `invidious-db.container`, `invidious-companion.container`, `invidious.container`, `comet-db.container`, `comet.container`, `wiki-db.container`, `wiki.container`, `wg-portal.container`, `caddynet.network`). It never touches `/etc/caddy/.env`, `/etc/pocket-id/`, `/etc/invidious/`, `/etc/comet/`, `/etc/wiki/`, `/etc/wg-portal/`, `/etc/wireguard/`, Podman secrets, the Hetzner Cloud Firewall or any host firewall/nftables rules, CrowdSec, the host-managed Caddy journald override (`/etc/systemd/system/caddy.service.d/`), or sysctl settings. The `whoami`/`hello` smoke-test examples are deliberately not deployed.
 - Wiki.js backup guard: when `wiki-db.container` or `wiki.container` differs from `main` on an existing deployment, `homelab-update.sh` dumps the database with `podman exec wiki-db pg_dump -U wiki -d wiki -Fc` to `/etc/homelab/wiki-dumps/` (mode `600`, retained and never pruned) before touching any managed file or restarting any service. If the dump fails or is empty the run aborts before any file changes; the guard is skipped only on a first deployment (no deployed `wiki-db.container` yet). Wiki.js schema migrations are irreversible, so never rely on updater rollback for schema changes: restore the pre-upgrade dump and the previous image instead.
 - PostgreSQL major upgrades: `comet-db`, `wiki-db`, and `invidious-db` reject data directories from another major version at startup, so the updater refuses any PostgreSQL major image change before pulling or modifying files, and Dependabot ignores semver-major PostgreSQL updates. Follow [PostgreSQL major upgrades](#postgresql-major-upgrades) instead.
 - A change to `caddynet.network` is never applied automatically (a bridge cannot be re-created while containers are attached). The run fails loudly instead and prints the manual steps. After installing the updated `caddynet.network`, run `systemctl daemon-reload` and recreate the network so the updater can continue.
@@ -868,7 +902,7 @@ systemctl start caddy.service
 - Pocket ID's admin and initial-setup APIs are restricted to private client ranges, WireGuard peer subnets, plus an explicit home-admin IP allowlist at Caddy (`Caddy/sites/auth.conf`); use LAN/VPN or an allowlisted IP for administration. The explicit allowlist includes both the home IPv4 `/32` and IPv6 `/128` entries.
 - Comet's admin and configuration routes (`/admin*`, `/configure*`, `/<configure-link>/configure`) are likewise restricted to private client ranges, WireGuard peer subnets, plus the explicit home-admin IP allowlist at Caddy (`Caddy/sites/comet.conf`), in addition to their passwords. Use LAN/VPN or an allowlisted IP for administration; keep public API and health routes reachable. The explicit allowlist includes both the home IPv4 `/32` and IPv6 `/128` entries.
 - Admin/config endpoints of public-facing services must always be restricted to trusted networks as defense in depth, even when the upstream has password authentication. Keep the trusted-network matcher in sync with the home-admin IP allowlist and the WireGuard peer subnets (`10.8.0.0/24`, `fd10:8::/64`). If another VPN is added later, include its client range in the allowlists too.
-- TODO: Evaluate adding a WAF layer (Caddy + Coraza + OWASP ModSecurity Core Rule Set) as a complement/alternative to CrowdSec — run an engineering spike to evaluate false positives and operational cost.
+- The WAF layer is in place: the custom image embeds Coraza with OWASP CRS 4.31.0, and all six production sites run it detection-only (`SecRuleEngine DetectionOnly`, audit logging off) behind CrowdSec as a complement to IP-reputation bans; enforcement is a separate decision after the observation window. See [Coraza WAF (OWASP CRS, detection-only)](#coraza-waf-owasp-crs-detection-only).
 - Open operational tasks (backups, external client verification, subsystem review) are tracked in [TODO.md](TODO.md).
 
 ## Troubleshooting
