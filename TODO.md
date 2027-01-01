@@ -73,3 +73,8 @@ Repository work (pinned `coraza-caddy` module + embedded CRS 4.31.0, updater Cad
 - [x] Prevent automatic PostgreSQL major upgrades (2026-12-31 incident): restored `comet-db`/`wiki-db` PostgreSQL 18 and `invidious-db` PostgreSQL 17 pins, made Dependabot ignore semver-major `library/postgres` updates, added an updater preflight refusal for DB major changes before pulling or touching files, and documented the manual dump/restore procedure in README "PostgreSQL major upgrades".
 - [x] Verified 2026-12-31 after the fix reached `main` and the updated `/usr/local/bin/homelab-update.sh` was installed: `homelab-update.timer` is active and updater runs recorded revisions without changing the DB images.
 - [ ] Perform the manual PostgreSQL major upgrades (`comet-db`/`wiki-db`/`vikunja-db` 18 → 19, `invidious-db` 17 → 19) when desired, using a fresh volume per the README procedure and keeping the old volume until verified.
+
+## Superlist migration
+
+- [x] Migrate open Superlist tasks to Vikunja (2027-01-01): 125 open tasks imported across 12 projects, 7 labels, 27 subtask relations, 5 comments; overwrote Vikunja task id 1 with the open football task; completed tasks remain Superlist-only; verification passed 84/0 checks; migration token revoked. Artifacts archived at `/root/superlist-migration/archive/` with rollback dump `/root/superlist-migration/vikunja-pre-migration.dump`.
+- [ ] Keep Superlist read-only until the 30-day grace period ends (2027-01-31); then confirm whether to export/delete Superlist lists. Any Superlist edits after cutover require manual migration or an import re-run.

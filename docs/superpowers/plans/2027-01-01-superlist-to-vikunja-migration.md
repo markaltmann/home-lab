@@ -1,5 +1,7 @@
 # Superlist → Vikunja Migration Implementation Plan
 
+> **Status (2027-01-01):** Executed and accepted. Open-only import completed (12 projects, 125 open tasks, 7 labels, 27 subtask relations, 5 comments); verification passed 84/0 checks, fresh Superlist delta check showed 0 changes, migration token id 2 was revoked and local token files deleted. Artifacts and reports are archived under `/root/superlist-migration/archive/` with `SHA256SUMS`; the pre-migration Vikunja dump is retained for rollback. Superlist remains read-only during the 30-day grace period (until 2027-01-31).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Move every **open** Superlist list, top-level task, and open subtask (including notes, labels, subtask relations, due dates, reminders, assignee, and comments) into Vikunja at `todo.altmann.it`; keep completed tasks in Superlist only; overwrite the existing Vikunja `Fussballspiel mit Moritz ausmachen` task with the Superlist open football task.
@@ -92,7 +94,7 @@
   }
   ```
 
-- [ ] **Step 1: Create the migration directory and take a pre-migration Vikunja DB dump**
+- [x] **Step 1: Create the migration directory and take a pre-migration Vikunja DB dump**
 
 Run:
 ```bash
@@ -103,12 +105,12 @@ test -s /root/superlist-migration/vikunja-pre-migration.dump && echo dump-ok
 ```
 Expected: `dump-ok` and non-empty dump.
 
-- [ ] **Step 2: Export every list, Inbox task, task detail, message, and linked subtask via Superlist MCP**
+- [x] **Step 2: Export every list, Inbox task, task detail, message, and linked subtask via Superlist MCP**
 
 Use `get_lists` → for each list `get_list` (assert `tasks_truncated: false`, `contents_truncated: false`, `sublists: []`) → `inbox` → for every top-level task UUID `get_task` and `get_messages` → recursively extract `(superlist:task/<uuid>)` links from notes and fetch every missing target with `get_task`/`get_messages` into `subtasks` → `get_labels`. Build the snapshot JSON exactly as above and write it mode 600.
 Ensure no task content/token is printed to chat/logs.
 
-- [ ] **Step 3: Validate snapshot against the baseline**
+- [x] **Step 3: Validate snapshot against the baseline**
 
 Run a Python check over the snapshot asserting:
 - 9 lists, 0 sublists, 6 Inbox top-level tasks, 169 top-level + 106 subtasks = 275 unique task UUIDs, 0 UUID overlap.
@@ -122,7 +124,7 @@ Run a Python check over the snapshot asserting:
 
 Expected: all assertions pass; if any differs, stop and report the delta instead of importing.
 
-- [ ] **Step 4: Record snapshot checksum and proceed to dry-run**
+- [x] **Step 4: Record snapshot checksum and proceed to dry-run**
 
 Expected: snapshot validated; no writes to Superlist or Vikunja yet.
 
@@ -149,11 +151,11 @@ Expected: snapshot validated; no writes to Superlist or Vikunja yet.
   - Comment plan: 5 comments on 3 open tasks in source order, all authored by Mark (no original-author prefix).
   - Overwrite/dedup report block showing existing Vikunja task id 1 and source football task with the exact replacement title/description; no duplicate warning remains.
 
-- [ ] **Step 1: Implement `migrate.py` with `--dry-run` only first**
+- [x] **Step 1: Implement `migrate.py` with `--dry-run` only first**
 
 Parse snapshot, traverse list headings and parent links, compute all plan sections, write the dry-run report with counts per project, per label, overwrite entry, open/closed relations and dropped links, and standalone open subtasks. Do not make HTTP requests in dry-run.
 
-- [ ] **Step 2: Generate dry-run report and verify expected totals**
+- [x] **Step 2: Generate dry-run report and verify expected totals**
 
 Run:
 ```bash
@@ -166,7 +168,7 @@ grep -E 'tasks_create=124|tasks_overwrite=1|relations=27|comments=5|labels_to_cr
 ```
 Expected: `tasks_create=124`, `tasks_overwrite=1`, `relations=27`, `comments=5`, `labels_to_create=7`, `projects_new=8`; `open_tasks_total=125`; no missing link targets; no completed task in create plan; overwrite block present.
 
-- [ ] **Step 3: Confirm approved mapping**
+- [x] **Step 3: Confirm approved mapping**
 
 The human partner approved open-tasks-only, Fussballspiel overwrite, Inbox/Cyber Learning existing-project mapping, section-label mapping, and standalone handling of open subtasks under completed parents on 2027-01-01. Present the dry-run summary for the record; proceed without waiting unless the report differs from those rules.
 
@@ -184,7 +186,7 @@ The human partner approved open-tasks-only, Fussballspiel overwrite, Inbox/Cyber
 - State file shape: `{"snapshot_sha256": "...", "projects": {"<list_uuid>": project_id}, "labels": {"<title>": label_id}, "tasks": {"<source_uuid>": task_id}, "overwritten_tasks": {"<source_uuid>": 1}, "relations_done": ["<parent>|<child>"], "comments_done": ["<message_uuid>"], "skipped_tasks": ["<completed source UUIDs>"]}`.
 - Every state change is flushed to disk immediately after each successful API call; HTTP errors include method, path, status and response body snippet (redact token).
 
-- [ ] **Step 1: Create token in Vikunja UI and verify auth**
+- [x] **Step 1: Create token in Vikunja UI and verify auth**
 
 Human creates API token `superlist-migration` with full permissions, expiry 7 days, copies it to `/root/superlist-migration/token` (mode 600). Agent verifies without printing:
 ```bash
@@ -197,11 +199,11 @@ PY
 ```
 Expected: `auth-ok 200`.
 
-- [ ] **Step 2: Implement `--apply` with resume and one-relation smoke test**
+- [x] **Step 2: Implement `--apply` with resume and one-relation smoke test**
 
 Before full run, run apply on **one list first** via `--only-list <uuid>` (prefer a list with an open parent and open child, e.g. Cyber Learning) and verify relation direction in Vikunja API (`GET /api/v2/tasks/{parent}?expand=related_tasks` has child under `subtask`). Record this in report. If relation direction is inverted, switch to `relation_kind: "parenttask"` before proceeding. Do not create throwaway data.
 
-- [ ] **Step 3: Run the full import**
+- [x] **Step 3: Run the full import**
 
 Run:
 ```bash
@@ -213,7 +215,7 @@ python3 /root/superlist-migration/migrate.py \
 ```
 Expected: exit 0; report lists 8 new projects, 124 tasks created + 1 existing task overwritten (125 open source tasks total), 27 relations, 5 comments, 0 failures; no completed tasks imported.
 
-- [ ] **Step 4: Test resume/idempotency**
+- [x] **Step 4: Test resume/idempotency**
 
 Re-run the exact `--apply` command once. Expected: no new objects; report says `created=0`, `overwritten_unchanged=1`, all `skipped_existing`; counts unchanged in Vikunja.
 
@@ -227,7 +229,7 @@ Re-run the exact `--apply` command once. Expected: no new objects; report says `
 **Interfaces:**
 - Verification queries use the migration token (read API) and read-only `psql`; compare against snapshot/state.
 
-- [ ] **Step 1: Automated count checks**
+- [x] **Step 1: Automated count checks**
 
 Assert via API/psql:
 - Projects: 8 new projects + existing 4 = 12 total; existing projects 1/2/3/4 keep their original IDs/titles; HomeLab and Partnerschaft untouched/empty; existing Inbox project id 1 has 9 open tasks (1 overwritten football + 5 new Inbox top tasks + 3 Inbox subtasks).
@@ -241,7 +243,7 @@ Assert via API/psql:
 - Due dates/reminders: all 3 open due dates and 1 open reminder match in Vikunja (date part; timed values preserve UTC; Berlin reminder time converts correctly).
 - Expected: all assertions pass.
 
-- [ ] **Step 2: UI spot checks**
+- [x] **Step 2: UI spot checks**
 
 In https://todo.altmann.it (browser + Android app):
 1. Open existing Inbox and confirm overwritten football task title/note; open a new project with notes, one with section labels (Reading List / Elise), and existing Cyber Learning with subtasks.
@@ -250,7 +252,7 @@ In https://todo.altmann.it (browser + Android app):
 4. Verify existing HomeLab/Partnerschaft untouched and existing Inbox project settings/views intact.
 5. Search for a few unique open task titles and the overwritten football task and confirm they are found.
 
-- [ ] **Step 3: Report verification results**
+- [x] **Step 3: Report verification results**
 
 Summarize counts, any deltas, the accepted API limitations (original timestamps not preserved), and the open-only scope/dropped completed links in `verification-report.md`; share summary with user. Stop and fix with resume script if any mismatch.
 
@@ -262,22 +264,22 @@ Summarize counts, any deltas, the accepted API limitations (original timestamps 
 - Modify: `/root/superlist-migration/README.txt` (final checksum list, decisions, token revocation timestamp)
 - Create: `/root/superlist-migration/archive/` copy of snapshot + state + reports (mode 700)
 
-- [ ] **Step 1: Freeze Superlist writes and re-check for delta**
+- [x] **Step 1: Freeze Superlist writes and re-check for delta**
 
 Ask user to stop editing Superlist during cutover. Re-run a fresh read-only export check (UUID/title/status/updated_at compare); if changed since snapshot, export delta and either re-run import for new/changed open items or document manual handling.
 
-- [ ] **Step 2: Archive migration artifacts**
+- [x] **Step 2: Archive migration artifacts**
 
 Copy snapshot, state, reports, README into `/root/superlist-migration/archive/` with `sha256sum` list; keep pre-migration Vikunja dump. Do not delete Superlist.
 
-- [ ] **Step 3: Revoke the migration token**
+- [x] **Step 3: Revoke the migration token**
 
 Delete token `superlist-migration` in Vikunja Settings → API Tokens; verify a request with the old token returns 401. Remove `/root/superlist-migration/token`. Leave the OpenCode MCP token untouched.
 
-- [ ] **Step 4: Grace period and final confirmation**
+- [ ] **Step 4: Grace period and final confirmation** (in progress; Superlist read-only until 2027-01-31)
 
 Leave Superlist read-only/untouched (no sync) for the agreed grace period (default 30 days). Completed tasks remain only in Superlist and are not migrated unless the user later requests a historical import. Tell the user any new Superlist edits after cutover must be migrated manually or the import re-run. After the grace period and explicit user confirmation, optionally export/delete Superlist lists; until then, Superlist snapshot remains the rollback record.
 
-- [ ] **Step 5: Rollback procedure (documented, execute only if verification fails)**
+- [ ] **Step 5: Rollback procedure (documented, execute only if verification fails)** (not executed; verification passed)
 
 If acceptance fails before other users start editing Vikunja: use `state.json` to delete only imported tasks/comments/relations/new projects via API (never touch pre-existing project IDs 1–4; restore task id 1 title/description to `Fussballspiel mit Moritz ausmachen` / empty description), or restore `/root/superlist-migration/vikunja-pre-migration.dump` into `vikunja-db` if API cleanup is insufficient (stop `vikunja` first, restore with `pg_restore`, restart, health-check `/health`). Document which path was taken.
